@@ -1,0 +1,72 @@
+"""Build an SDK cartridge. Optionally bind a private, user-supplied base IWAD."""
+import argparse, hashlib, struct, sys, tempfile, urllib.request, zlib
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+station = HERE.parent
+if not (station/'build_cart.py').is_file():
+    station = HERE.parent.parent/'field-station-32'/'machine'
+    if not (station/'build_cart.py').is_file():
+        raise SystemExit('Clone field-station-32 beside fs32-doom to build cartridges.')
+sys.path.insert(0, str(station))
+from build_cart import HEADER, build_firmware
+from build_portable import build
+SOURCE = 'https://github.com/theMagicalKarp/wasmdoom'
+TAG = 'v0.0.2'
+RELEASE = SOURCE + '/releases/download/' + TAG + '/'
+RAW = 'https://raw.githubusercontent.com/theMagicalKarp/wasmdoom/' + TAG + '/'
+
+def dependency(name, url, digest):
+    cache = Path(tempfile.gettempdir()) / ('fieldstation-' + digest)
+    data = cache.read_bytes() if cache.is_file() else b''
+    if hashlib.sha256(data).hexdigest() != digest:
+        with urllib.request.urlopen(url, timeout=45) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Unexpected digest for ' + name)
+        cache.write_bytes(data)
+    return data
+
+def make(wad=None):
+    files = {name: (HERE/name).read_bytes().replace(b'\r\n', b'\n') for name in ('index.html','audio.js','loader.js')}
+    files['indexed.sdk'] = b'1'
+    files['engine'] = dependency('engine', RELEASE+'wasmdoom.wasm','caa3d9152830738325d0b0b2b1448c4cef25edeed1e3a5f979f6c7bbfada1683')
+    files['music'] = dependency('music', RELEASE+'wasmdoom.music.wasm','09f1c044366c65fb3981906854951b5efb076018274d7589fe4edbf6d67de338')
+    notices = 'wasmdoom '+TAG+'\nSource: '+SOURCE+'/tree/'+TAG+'\n'
+    for path, digest in [('LICENSE','8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643'),
+                         ('src/music/opl/LICENSE','e6463343a7f3233d42e58c159eba9f9cd2cccaa517267e1dec59cdb80e6fe784')]:
+        notices += path+'\n'+dependency(path, RAW+path,digest).decode()+'\n'
+    files['COPYING'] = notices.encode()
+    if wad:
+        if wad.stat().st_size > 64*1024**2:
+            raise ValueError('IWAD exceeds 64 MiB')
+        data = wad.read_bytes()
+        if data[:4] != b'IWAD' or len(data)<12:
+            raise ValueError('Select a base IWAD, not a patch or archive')
+        count, start = struct.unpack_from('<II', data, 4)
+        if not count or start + count*16 > len(data):
+            raise ValueError('Invalid IWAD directory')
+        files['user.iwad'] = data
+    code = build_firmware()
+    rom = bytearray(HEADER.pack(b'FC32',1,len(code),0,0,len(files))) + code
+    for key, data in files.items():
+        rom.extend(struct.pack('<HI',len(key),len(data))+key.encode()+data)
+    rom.extend(struct.pack('<I',zlib.crc32(rom)))
+    return rom, notices
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('wad', nargs='?', type=Path)
+    parser.add_argument('--out', type=Path, default=Path.cwd())
+    args = parser.parse_args()
+    if args.wad and args.wad.suffix.lower() not in ('.wad','.iwad'):
+        parser.error('Select an extracted IWAD file.')
+    rom, notices = make(args.wad)
+    args.out.mkdir(parents=True,exist_ok=True)
+    stem = 'Field Station 32 - IWAD' if not args.wad else args.wad.stem+'.private'
+    cart = args.out/('iwad.fc32' if not args.wad else stem+'.fc32')
+    html = args.out/(stem+'.html')
+    if args.wad and (cart.exists() or html.exists()):
+        parser.error('Private output exists. Choose another --out directory.')
+    cart.write_bytes(rom)
+    build(html, rom, notices)
+    print(cart, len(rom))

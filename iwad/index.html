@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><title>Field Station 32 · Freedoom &amp; IWAD</title>
+<meta charset="UTF-8"><style>
+*{box-sizing:border-box}body{margin:0;height:100vh;background:#090c10;color:#ede6c9;display:grid;place-items:center;font:clamp(14px,2.4vh,26px)/1.42 Consolas,monospace}
+main{width:min(92vw,36em);padding:1.4em;border-block:2px solid #827963;background:#151d20}
+header,footer{color:#b7b69f;font-size:.83em}h1{font:italic bold 2.25em Georgia;margin:.28em 0 .6em}button{display:block;width:100%;text-align:left;font:inherit;background:none;color:#f5d789;border:none;padding:.36em;cursor:pointer}
+button:hover,button:focus{background:#324144;outline:1px solid #9e947b}p{font-size:.88em}#status{color:#bcded4;min-height:1.42em}
+canvas{width:min(100vw,133.333vh);image-rendering:pixelated}#notice{position:fixed;bottom:1em;background:#181810}
+</style></head><body><main id="menu">
+<header>FIELD STATION 32 &nbsp; / &nbsp; SDK DISC 02</header>
+<h1>Freedoom &amp; IWAD reader</h1>
+<button data-phase="1">01 &nbsp; Freedoom · Phase 1</button>
+<button data-phase="2">02 &nbsp; Freedoom · Phase 2</button>
+<button id="browse">03 &nbsp; Mount local IWAD…</button>
+<input id="file" type="file" accept=".wad,.iwad" hidden>
+<p id="status" role="status">Freedoom streams online. Local files stay on this machine.</p>
+<footer>↑ ↓ Select &nbsp; Enter Confirm &nbsp; Esc Menu / release mouse<br>WASD Move &nbsp; Q/R or ←/→ Turn &nbsp; Shift Run &nbsp; E / Space Use<br>Click to capture mouse &nbsp; Left click / Ctrl Fire<br>F2 Save &nbsp; F3 Load &nbsp; F8 Brightness &nbsp; Tab Map &nbsp; Reload to eject</footer>
+</main><canvas hidden width="320" height="240"></canvas><div id="notice" hidden></div>
+<script src="audio.js"></script><script src="loader.js"></script></body></html>
