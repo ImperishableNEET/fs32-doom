@@ -28,11 +28,12 @@ where available. Browser audio policy can restrict playback. The station
 battery is separate from Theseus. All installed IWAD save slots share one
 384 KiB dictionary and may exhaust it. The browser may isolate saves by file URL.
 
-The engine is GPL v2. The OPL component includes LGPL v2.1 terms. See the
-portable player's #licenses view for the texts. The matching upstream build
-sources and scripts are at the tag linked above. No game data comes with
-the generic cartridge. [Freedoom](https://freedoom.github.io/) provides
-free game data separately.
+The integrated player is GPL-2.0-only. The standalone emulator is MIT-licensed
+and the OPL component includes LGPL v2.1 terms. See the player's #licenses
+view for the texts and the [release](https://github.com/ImperishableNEET/fs32-doom/releases/latest)
+for the matching player, emulator and engine source. The generic cartridge
+loads game data separately. [Freedoom](https://freedoom.github.io/) supplies the
+public browser edition's data.
 
 ## Display registers
 
