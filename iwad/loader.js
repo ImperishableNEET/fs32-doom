@@ -54,9 +54,10 @@
  const maxMouseUnitsPerTic=1024;
  const maxPendingMouseUnits=5*maxMouseUnitsPerTic;
  let mouseTurn=0,mouseButtons=0,mouseSent=0,mouseTap=0,mouseCaptureFailed=false;
+ let recentMouseStep=0,lastMouseReport=0;
  let inputTrace=null,lockChangedAt=0;
  function toggleInputDebug(){
-  inputTrace=inputTrace?null:{rawX:0,rawY:0,reports:0,peak:0,capped:false,packets:'-',consumed:0};
+  inputTrace=inputTrace?null:{rawX:0,rawY:0,reports:0,peak:0,filtered:0,capped:false,packets:'-',consumed:0};
   inputDebug.hidden=!inputTrace;
  }
  function showInputDebug(now,gap,interpolated){
@@ -278,9 +279,10 @@
     if(inputTrace){
      inputTrace.consumed=dx;
      if(inputTrace.reports){
-      const {rawX,rawY,reports,peak,capped}=inputTrace;
-      inputTrace.packets='X '+rawX+' Y '+rawY+'  #'+reports+'  Peak '+peak+(capped?'  CLIPPED':'');
-      inputTrace.rawX=inputTrace.rawY=inputTrace.reports=inputTrace.peak=0;
+      const {rawX,rawY,reports,peak,filtered,capped}=inputTrace;
+      inputTrace.packets='X '+rawX+' Y '+rawY+'  #'+reports+'  Peak '+peak+
+       (filtered?'  Filtered '+filtered:'')+(capped?'  CLIPPED':'');
+      inputTrace.rawX=inputTrace.rawY=inputTrace.reports=inputTrace.peak=inputTrace.filtered=0;
       inputTrace.capped=false;
      }
     }
@@ -451,6 +453,7 @@
  };
  function clearMouse(){
   mouseTurn=mouseButtons=mouseTap=0;
+  recentMouseStep=lastMouseReport=0;
   input('mouse-fire',false);
  }
  addEventListener('blur',()=>{
@@ -466,14 +469,24 @@
  document.addEventListener('pointerlockerror',()=>{mouseCaptureFailed=true});
  document.addEventListener('mousemove',e=>{
   if(!live||document.pointerLockElement!==canvas||!Number.isFinite(e.movementX))return;
-  // Bound how long one report can keep the camera turning after movement stops.
-  const queued=mouseTurn+e.movementX*2;
+  const now=e.timeStamp || 0;
+  if(now-lastMouseReport>100)recentMouseStep=0;
+  lastMouseReport=now;
+  const step=Math.abs(e.movementX);
+  // A locked pointer can still issue an anomalously large relative report.
+  // Keep ordinary packets intact, including sustained motion at higher DPI.
+  const outlier=step>Math.min(maxMouseUnitsPerTic/2,Math.max(192,recentMouseStep*6));
+  const limitedStep=Math.max(32,Math.round(recentMouseStep*2));
+  const accepted=outlier?Math.sign(e.movementX)*Math.min(maxMouseUnitsPerTic/2,limitedStep):e.movementX;
+  if(!outlier)recentMouseStep=recentMouseStep*.75+step*.25;
+  const queued=mouseTurn+accepted*2;
   mouseTurn=Math.max(-maxPendingMouseUnits,Math.min(maxPendingMouseUnits,queued));
   if(inputTrace){
    inputTrace.rawX+=e.movementX;
    inputTrace.rawY+=Number.isFinite(e.movementY)?e.movementY:0;
    inputTrace.reports++;
-   inputTrace.peak=Math.max(inputTrace.peak,Math.abs(e.movementX));
+   inputTrace.peak=Math.max(inputTrace.peak,step);
+   inputTrace.filtered+=Number(outlier);
    inputTrace.capped||=mouseTurn!==queued;
   }
  });

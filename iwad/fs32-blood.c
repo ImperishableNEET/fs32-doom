@@ -10,8 +10,13 @@
 #define MIST_LIFE 8
 #define STAINS 64
 #define WALL_MARKS 40
+#define CEILING_MARKS 24
+#define CEILING_LIFE (35 * 18)
 #define STAIN_LIFE (35 * 50)
 #define DRAW_DISTANCE (768 * FRACUNIT)
+#define SPLASH_VARIANTS 32
+#define SPLASH_RADIUS 32
+#define SPLASH_SIZE (2 * SPLASH_RADIUS + 1)
 
 typedef struct {
   fixed_t x, y, z;
@@ -51,11 +56,18 @@ static unsigned next_pool, runoff_cursor, runoff_spawned, runoff_landed;
 static stain_t stains[STAINS];
 static span_bounds_t bounds[STAINS];
 static uint64_t stain_rows[SCREENHEIGHT];
+static stain_t ceiling_marks[CEILING_MARKS];
+static span_bounds_t ceiling_bounds[CEILING_MARKS];
+static uint64_t ceiling_rows[SCREENHEIGHT];
+static struct { unsigned next, supply; } ceiling_emitters[CEILING_MARKS];
+static unsigned next_ceiling, ceiling_cursor, ceiling_hits, ceiling_drops, ceiling_landings, ceiling_pixels;
 static unsigned next_drop, next_stain, clock;
 static uint32_t random_state;
 static unsigned spawned, landed, rendered;
 static byte colors[6];
 static int enabled = 1, palette_ready;
+static byte splash_masks[SPLASH_VARIANTS][SPLASH_SIZE][SPLASH_SIZE];
+static int splash_masks_ready;
 
 extern byte *ylookup[];
 extern int columnofs[];
@@ -73,6 +85,10 @@ void FS32_BloodReset(void) {
   memset(stains, 0, sizeof(stains));
   memset(stain_rows, 0, sizeof(stain_rows));
   memset(wall_marks, 0, sizeof(wall_marks));
+  memset(ceiling_marks, 0, sizeof(ceiling_marks));
+  memset(ceiling_emitters, 0, sizeof(ceiling_emitters));
+  memset(ceiling_rows, 0, sizeof(ceiling_rows));
+  next_ceiling=ceiling_cursor=ceiling_hits=ceiling_drops=ceiling_landings=ceiling_pixels=0;
   next_wall = wall_count = wall_landed = floor_pixels = wall_pixels = 0;
   runoff_cursor = runoff_spawned = runoff_landed = 0;
   next_pool = next_drop = next_mist = next_stain = clock = spawned = landed = rendered = 0;
@@ -94,6 +110,10 @@ __attribute__((export_name("fs32_blood_stats"))) unsigned FS32_BloodStats(int ki
   if (kind == 6) return runoff_spawned;
   if (kind == 7) return runoff_landed;
   if (kind == 8) return next_mist;
+  if (kind == 9) return ceiling_hits;
+  if (kind == 10) return ceiling_drops;
+  if (kind == 11) return ceiling_landings;
+  if (kind == 12) return ceiling_pixels;
   return rendered;
 }
 
@@ -137,17 +157,23 @@ static impact_t impact_kind(const mobj_t *inflictor, const mobj_t *source) {
   return BULLET;
 }
 
-static void impact_mist(const mobj_t *target, unsigned axis, impact_t kind, int gib) {
+static void impact_mist(fixed_t x, fixed_t y, fixed_t z, unsigned axis, impact_t kind, int gib) {
   const int count = kind == PELLET ? 1 : kind == BLAST || gib ? 5 : 2;
-  const fixed_t entry = kind == BLAST ? 0 : 3 * target->radius / 4;
+  const sector_t *sector = R_PointInSubsector(x,y)->sector;
   for (int i = 0; i < count; ++i) {
     drop_t *puff = &drops[DROPS + next_mist++ % MIST_PUFFS];
     // Spread around the impact without changing the larger droplets' random stream.
     const unsigned spread = ((axis + i * FINEANGLES / count) & FINEMASK);
     const fixed_t speed = (kind == BLAST ? 4 : 2) * FRACUNIT;
-    puff->x = puff->oldx = target->x - FixedMul(entry, finecosine[axis]) + 2 * finecosine[spread];
-    puff->y = puff->oldy = target->y - FixedMul(entry, finesine[axis]) + 2 * finesine[spread];
-    puff->z = puff->oldz = target->z + target->height / 2 + (i % 3 - 1) * 3 * FRACUNIT;
+    puff->x = x + 2 * finecosine[spread];
+    puff->y = y + 2 * finesine[spread];
+    if (R_PointInSubsector(puff->x,puff->y)->sector != sector) {
+      puff->x = x;
+      puff->y = y;
+    }
+    puff->oldx = puff->x;
+    puff->oldy = puff->y;
+    puff->z = puff->oldz = z + (i % 3 - 1) * 3 * FRACUNIT;
     puff->vx = FixedMul(speed, finecosine[spread]);
     puff->vy = FixedMul(speed, finesine[spread]);
     puff->vz = FRACUNIT + i % 2 * (FRACUNIT / 2);
@@ -172,39 +198,68 @@ void FS32_BloodDamage(const mobj_t *target, const mobj_t *inflictor,
       : fx_random() & FINEMASK;
   viewx=saved_viewx;
   viewy=saved_viewy;
-  impact_mist(target, axis, kind, gib);
+  // One wound per hit, with a loose, asymmetric spread around that point.
+  // Use the current cosmetic seed without consuming any of the trajectory draws.
+  const unsigned pattern = random_state ^ (random_state >> 13);
+  const int spread_bias = (int)((pattern >> 4) & 7) - 3;
+  const int lateral = (int)((pattern >> 8) & 15) - 7;
+  const unsigned across = (axis + FINEANGLES/4) & FINEMASK;
+  const fixed_t entry = origin && kind != BLAST ? target->radius * (4 + (pattern & 3))/9 : 0;
+  const fixed_t shift = target->radius/32 * lateral;
+  fixed_t wound_x = target->x - FixedMul(entry,finecosine[axis]) + FixedMul(shift,finecosine[across]);
+  fixed_t wound_y = target->y - FixedMul(entry,finesine[axis]) + FixedMul(shift,finesine[across]);
+  const fixed_t wound_z = target->z + target->height/2 + target->height/40 * spread_bias;
+  if (R_PointInSubsector(wound_x,wound_y)->sector != target->subsector->sector) {
+    wound_x = target->x;
+    wound_y = target->y;
+  }
+  impact_mist(wound_x,wound_y,wound_z,axis,kind,gib);
   const int force = damage > 96 ? 6 : damage / 16;
   const int count = (kind == PELLET ? 9 : kind == BLAST ? 36 : kind == MELEE ? 19 : 16)
                   + force + (lethal ? 21 : 0) + (gib ? 31 : 0);
   const int energy = kind == BLAST ? 13 : kind == MELEE ? 5 : kind == PELLET ? 8 : 9;
   for (int i = 0; i < count; ++i) {
     drop_t *drop = &drops[next_drop++ % DROPS];
-    // A pair of angled jets shows the strike even looking down the attack axis.
-    const int fan = (i & 1 ? 1 : -1) * (FINEMASK / 18 + (int)(fx_random() % (FINEMASK / 9)));
-    unsigned direction = (axis + fan) & FINEMASK;
+    // Alternate the stronger side so successive hits do not share a silhouette.
+    const int side = ((i % 3 == 0) != ((pattern & 4) != 0)) ? -1 : 1;
+    const int fan = side * (FINEMASK / 18 + (int)(fx_random() % (FINEMASK / 9)));
+    unsigned direction = (axis + fan + spread_bias * (FINEANGLES / 128)) & FINEMASK;
     if (kind == BLAST || gib || i % 5 == 0) direction = fx_random() & FINEMASK;
     // Material at the entry surface blows back and sideways. Start outside
     // the victim's central billboard so a head-on shot is visible on contact.
     if (kind != BLAST && (i%3 == 0 || (kind==MELEE && i%2==0)))
       direction = (direction + FINEANGLES / 2) & FINEMASK;
     const fixed_t speed = (3 + fx_random() % (energy+force)) * FRACUNIT;
-    drop->radius = i % 5 == 0 ? 4 + (lethal || kind == BLAST) : 2 + fx_random()%2;
+    const unsigned size_roll = fx_random() & 15;
+    // A minority of droplets are heavy enough to leave larger marks.
+    if (size_roll < 8) drop->radius = 2;
+    else if (size_roll < 14 || (kind == PELLET && !lethal)) drop->radius = 3;
+    else drop->radius = 4 + (lethal || kind == BLAST);
     drop->runoff = 0;
     drop->pool = lethal && i == 0;
     const fixed_t spread = (1 + fx_random() % 6) * FRACUNIT;
-    drop->x = drop->oldx = target->x + FixedMul(spread, finecosine[direction]);
-    drop->y = drop->oldy = target->y + FixedMul(spread, finesine[direction]);
-    if (!drop->pool && origin && kind!=BLAST) {
-      const fixed_t entry=target->radius*3/4;
-      drop->x -= FixedMul(entry,finecosine[axis]); drop->oldx=drop->x;
-      drop->y -= FixedMul(entry,finesine[axis]); drop->oldy=drop->y;
+    drop->x = wound_x + FixedMul(spread,finecosine[direction]);
+    drop->y = wound_y + FixedMul(spread,finesine[direction]);
+    if (R_PointInSubsector(drop->x,drop->y)->sector != target->subsector->sector) {
+      drop->x = wound_x;
+      drop->y = wound_y;
     }
-    drop->z = drop->oldz = target->z + target->height / 2 +
-                           ((int)(fx_random()%15)-7)*FRACUNIT;
+    if (drop->pool) {
+      drop->x = target->x;
+      drop->y = target->y;
+    }
+    drop->oldx = drop->x;
+    drop->oldy = drop->y;
+    drop->z = drop->oldz = wound_z + ((int)(fx_random()%15)-7)*FRACUNIT;
     drop->vx = FixedMul(speed, finecosine[direction]);
     drop->vy = FixedMul(speed, finesine[direction]);
     drop->vz = (1 + fx_random() % (kind == BLAST || gib ? 14 : 9))*FRACUNIT;
     if (i % 4 == 0) drop->vz = -drop->vz / 2;
+    if (i % 9 == 2 && (kind == BLAST || gib || (lethal && damage >= 32))) {
+      drop->vx /= 2;
+      drop->vy /= 2;
+      drop->vz = (15 + (size_roll & 3))*FRACUNIT;
+    }
     if (drop->pool) {
       drop->vx = drop->vy = 0;
       drop->vz = -4*FRACUNIT;
@@ -218,7 +273,8 @@ void FS32_BloodDamage(const mobj_t *target, const mobj_t *inflictor,
 
 static void leave_stain(const drop_t *drop, const sector_t *sector) {
   if (drop->runoff) {
-    ++runoff_landed;
+    if (drop->runoff==2) ++ceiling_landings;
+    else ++runoff_landed;
     // Repeated drips feed one puddle at the foot of this wall.
     for (unsigned i = 0; i < STAINS; ++i) {
       stain_t *stain = &stains[i];
@@ -349,10 +405,87 @@ static void tick_wall_drips(void) {
   }
 }
 
+// These vanilla animated flats represent liquids. Drops vanish into them
+// instead of growing a solid decal; sector lighting/damage alone is not
+// evidence that a flat is liquid.
+static int accepts_deposit(int flat) {
+  if (flat==skyflatnum || flat<0 || flat>=numlumps-firstflat) return 0;
+  const char *name=lumpinfo[firstflat+flat].name;
+  // Limit exclusions to the stock animated liquid frame names. For
+  // example SLIME13 is a solid tech flat, despite sharing the prefix.
+  static const struct { const char *prefix; int prefix_length, last; } liquids[] = {
+    {"NUKAGE",6,3}, {"FWATER",6,4}, {"SWATER",6,4}, {"LAVA",4,4}, {"BLOOD",5,3}
+  };
+  for (unsigned i=0;i<sizeof(liquids)/sizeof(liquids[0]);++i) {
+    const int n=liquids[i].prefix_length;
+    if (!strncmp(name,liquids[i].prefix,n) && name[n]>='1' &&
+        name[n]<='0'+liquids[i].last && name[n+1]=='\0') return 0;
+  }
+  if (!strncmp(name,"SLIME",5) && name[7]=='\0') {
+    if (name[5]=='0' && name[6]>='1' && name[6]<='9') return 0;
+    if (name[5]=='1' && name[6]>='0' && name[6]<='2') return 0;
+  }
+  return 1;
+}
+
+static void strike_ceiling(const drop_t *drop, const sector_t *sector, fixed_t x, fixed_t y) {
+  if (!accepts_deposit(sector->ceilingpic) || sector->ceilingheight<=sector->floorheight)
+    return;
+  unsigned slot;
+  for (slot=0;slot<CEILING_MARKS;++slot) {
+    stain_t *mark=&ceiling_marks[slot];
+    if (mark->sector==sector && clock-mark->born<105 &&
+        (int64_t)x-mark->x<8*FRACUNIT && (int64_t)mark->x-x<8*FRACUNIT &&
+        (int64_t)y-mark->y<8*FRACUNIT && (int64_t)mark->y-y<8*FRACUNIT) break;
+  }
+  if (slot==CEILING_MARKS) {
+    slot=next_ceiling++%CEILING_MARKS;
+    const fixed_t radius=(4+2*drop->radius)*FRACUNIT;
+    ceiling_marks[slot]=(stain_t){.x=x,.y=y,.rx=radius,.ry=radius*3/4,
+      .sector=sector,.born=clock,.shade=1,.pattern=fx_random()};
+    ceiling_emitters[slot].supply=0;
+    ceiling_emitters[slot].next=clock+8+(ceiling_marks[slot].pattern%15);
+  } else {
+    stain_t *mark=&ceiling_marks[slot];
+    if (mark->rx<22*FRACUNIT) mark->rx+=FRACUNIT;
+    if (mark->ry<16*FRACUNIT) mark->ry+=FRACUNIT;
+    mark->born=clock;
+  }
+  unsigned supply=ceiling_emitters[slot].supply+1+drop->radius/2;
+  ceiling_emitters[slot].supply=supply<8?supply:8;
+  ++ceiling_hits;
+}
+
+static void tick_ceiling_drips(void) {
+  // Service at most one emitter per tic, rotating priority under heavy fire.
+  for (unsigned i=0;i<CEILING_MARKS;++i) {
+    const unsigned slot=ceiling_cursor++%CEILING_MARKS;
+    const stain_t *mark=&ceiling_marks[slot];
+    if (!ceiling_emitters[slot].supply || clock-mark->born>210 ||
+        (int32_t)(clock-ceiling_emitters[slot].next)<0) continue;
+    const sector_t *sector=mark->sector;
+    if (!accepts_deposit(sector->ceilingpic) ||
+        (int64_t)sector->ceilingheight-sector->floorheight<3*FRACUNIT) {
+      ceiling_emitters[slot].supply=0;
+      continue;
+    }
+    const fixed_t z=sector->ceilingheight-2*FRACUNIT;
+    drop_t *drop=&drops[next_drop++%DROPS];
+    *drop=(drop_t){.x=mark->x,.oldx=mark->x,.y=mark->y,.oldy=mark->y,
+      .z=z,.oldz=z,.vz=-FRACUNIT/2,.radius=1,.color=1,.life=240,.runoff=2};
+    --ceiling_emitters[slot].supply;
+    ceiling_emitters[slot].next=clock+16+(clock-mark->born)/5+mark->pattern%9;
+    ++ceiling_drops;
+    ++spawned;
+    break;
+  }
+}
+
 void FS32_BloodTick(void) {
   if (!enabled) return;
   ++clock;
   if (next_wall) tick_wall_drips();
+  if (next_ceiling) tick_ceiling_drips();
   for (int i = 0; i < DROPS + MIST_PUFFS; ++i) {
     drop_t *drop = &drops[i];
     const int mist = i >= DROPS;
@@ -382,11 +515,23 @@ void FS32_BloodTick(void) {
     if (mist) drop->vz -= drop->vz / 5;
     else drop->vz -= FRACUNIT * 3 / 4;
     if (drop->z >= sector->ceilingheight) {
+      if (sector->ceilingpic==skyflatnum) { drop->life=0; continue; }
+      if (!mist && !drop->runoff && nz>drop->oldz && drop->oldz<sector->ceilingheight) {
+        const int64_t height=(int64_t)sector->ceilingheight-drop->oldz;
+        const int64_t travel=(int64_t)nz-drop->oldz;
+        const fixed_t x=drop->oldx+((int64_t)drop->x-drop->oldx)*height/travel;
+        const fixed_t y=drop->oldy+((int64_t)drop->y-drop->oldy)*height/travel;
+        if (R_PointInSubsector(x,y)->sector==sector) {
+          strike_ceiling(drop,sector,x,y);
+          drop->life=0;
+          continue;
+        }
+      }
       drop->z = sector->ceilingheight - FRACUNIT;
       drop->vz = -FRACUNIT;
     }
     if (drop->z <= sector->floorheight) {
-      if (!mist && (drop->runoff || drop->pool || fx_random() % 3 != 0)) leave_stain(drop, sector);
+      if (!mist && (drop->runoff!=2 || accepts_deposit(sector->floorpic)) && (drop->runoff || drop->pool || fx_random() % 3 != 0)) leave_stain(drop, sector);
       drop->life = 0;
     }
   }
@@ -411,22 +556,21 @@ static int project_y(fixed_t z, int64_t depth) {
   return (centeryfrac - ((int64_t)z - viewz) * (projection << detailshift) / depth) >> FRACBITS;
 }
 
-void FS32_BloodPrepare(void) {
-  if (!enabled) return;
-  if (!palette_ready) choose_colors();
-  memset(stain_rows, 0, sizeof(stain_rows));
-  for (unsigned i = 0; i < STAINS; ++i) {
-    const stain_t *stain = &stains[i];
-    if (!stain->sector || clock - stain->born >= STAIN_LIFE ||
-        stain->sector->floorheight >= viewz)
-      continue;
+static void prepare_marks(const stain_t *marks, unsigned count, span_bounds_t *bounds,
+                          uint64_t *rows, int ceiling) {
+  memset(rows,0,sizeof(uint64_t)*SCREENHEIGHT);
+  for (unsigned i = 0; i < count; ++i) {
+    const stain_t *stain = &marks[i];
+    if (!stain->sector || clock-stain->born >= (ceiling?CEILING_LIFE:STAIN_LIFE)) continue;
+    const fixed_t plane=ceiling?stain->sector->ceilingheight:stain->sector->floorheight;
+    if (ceiling ? (plane<=viewz || !accepts_deposit(stain->sector->ceilingpic)) : plane>=viewz) continue;
 
     int64_t side, depth;
     project(stain->x, stain->y, &side, &depth);
     const int radius = stain->rx + stain->ry;
     if (depth + radius < 4 * FRACUNIT || depth - radius > DRAW_DISTANCE)
       continue;
-    int left = 0, right = viewwidth - 1, first = centery + 1, last = viewheight - 1;
+    int left = 0, right = viewwidth - 1, first = ceiling ? 0 : centery+1, last = ceiling ? centery-1 : viewheight-1;
     if (depth > radius + 4 * FRACUNIT) {
       int x0 = project_x(side - radius, depth - radius);
       int x1 = project_x(side - radius, depth + radius);
@@ -437,15 +581,25 @@ void FS32_BloodPrepare(void) {
       if (left < 0) left = 0;
       if (right >= viewwidth) right = viewwidth - 1;
       if (left > right) continue;
-      first = project_y(stain->sector->floorheight, depth + radius) - 2;
-      last = project_y(stain->sector->floorheight, depth - radius) + 2;
-      if (first < centery + 1) first = centery + 1;
-      if (last >= viewheight) last = viewheight - 1;
+      int near_y=project_y(plane,depth-radius), far_y=project_y(plane,depth+radius);
+      int lo=(ceiling?near_y:far_y)-2, hi=(ceiling?far_y:near_y)+2;
+      if (lo>first) first=lo;
+      if (hi<last) last=hi;
     }
     bounds[i] = (span_bounds_t){left, right};
     for (int row = first; row <= last; ++row)
-      stain_rows[row] |= UINT64_C(1) << i;
+      rows[row] |= UINT64_C(1) << i;
   }
+}
+
+static void prepare_splash_masks(void);
+
+void FS32_BloodPrepare(void) {
+  if (!enabled) return;
+  if (!palette_ready) choose_colors();
+  if (next_stain || next_wall || next_ceiling) prepare_splash_masks();
+  prepare_marks(stains,STAINS,bounds,stain_rows,0);
+  if (next_ceiling) prepare_marks(ceiling_marks,CEILING_MARKS,ceiling_bounds,ceiling_rows,1);
 }
 
 static void ink(int x, int y, byte color) {
@@ -455,38 +609,63 @@ static void ink(int x, int y, byte color) {
   ++rendered;
 }
 
-// Different seeds mirror and lean a compact connected splash, three fingers,
-// and two satellite beads. Coordinates span -16..16 in decal space.
+// Generate connected irregular blotches and a few separate droplets once.
+// Each decal samples a stable mask in surface space.
+static void prepare_splash_masks(void) {
+  if (splash_masks_ready) return;
+  for (unsigned i=0;i<SPLASH_VARIANTS;++i) {
+    struct { int x, y, radius; } lobe[7]={{0,0,13+(int)(i%6)}};
+    unsigned state = 0xa7b6853du ^ (i * 0x9e3779b9u);
+    for (unsigned j=1;j<7;++j) {
+      state=state*1664525u+1013904223u;
+      const int reach=j<4?10:26;
+      lobe[j].x=(int)((state>>16)%(2*reach+1))-reach;
+      lobe[j].y=(int)((state>>24)%(2*reach+1))-reach;
+      lobe[j].radius=j<4?6+(int)((state>>8)%8):2+(int)((state>>8)%4);
+    }
+    const int lean=(int)(i%7)-3;
+    for (int v=-SPLASH_RADIUS;v<=SPLASH_RADIUS;++v) {
+      for (int u=-SPLASH_RADIUS;u<=SPLASH_RADIUS;++u) {
+        const int x=u+v*lean/8+(v*v-u*u)/170;
+        const int y=v+u*(3-(int)(i%5))/9+u*v/150;
+        int strength=0;
+        for (unsigned j=0;j<7;++j) {
+          const int dx=x-lobe[j].x, dy=y-lobe[j].y;
+          const int radius=lobe[j].radius;
+          const int distance=dx*dx+dy*dy;
+          if (distance>=radius*radius) continue;
+          strength=1;
+          if (j<4 && distance*3<radius*radius*2) {
+            strength=2;
+            break;
+          }
+        }
+        splash_masks[i][v+SPLASH_RADIUS][u+SPLASH_RADIUS]=strength;
+      }
+    }
+  }
+  splash_masks_ready=1;
+}
+
 static int splash(int u, int v, unsigned seed) {
-  if (seed & 1) u=-u;
-  if (seed & 2) v=-v;
-  if (seed & 4) { int swap=u; u=v; v=swap; }
-  u += v*((int)((seed>>3)&3)-1)/6;
-  int r=u*u+v*v;
-  unsigned grain=(unsigned)(u+32)*0x45d9f3bu ^ (unsigned)(v+32)*0x119de1f3u ^ seed;
-  grain ^= grain >> 16;
-  // Break the painted edge into attached flecks, then a sparse outer spray.
-  if (r>53 && r<115 && (grain&31)==0) return 0;
-  if (r>=102 && r<215 && (grain&15)<3) return 1;
-  if (r>=215 && r<295 && (grain&63)==0) return 1;
-  if (r<74 || (u+4)*(u+4)+(v-3)*(v-3)<46) return 2;
-  if (r<124 && ((u*191u ^ v*213u ^ seed)&15)>4) return 1;
-  if ((u>3 && u<15 && (v+u/2)*(v+u/2)<(15-u)) ||
-      (v>4 && v<15 && (u-v/3)*(u-v/3)<(17-v)) ||
-      (u<0 && u>-15 && (v-u/3)*(v-u/3)<(15+u))) return 1;
-  return (u+12)*(u+12)+(v-8)*(v-8)<5 || (u-12)*(u-12)+(v-7)*(v-7)<4;
+  const unsigned mask=(seed>>20)%SPLASH_VARIANTS;
+  return splash_masks[mask][v+SPLASH_RADIUS][u+SPLASH_RADIUS];
 }
 
 void FS32_BloodFloor(fixed_t worldz, int y, int x1, int x2) {
-  if (!enabled || y <= centery) return;
-  uint64_t candidates = stain_rows[y];
+  if (!enabled || y==centery) return;
+  const int ceiling = y<centery;
+  if (ceiling && !next_ceiling) return;
+  const stain_t *marks=ceiling?ceiling_marks:stains;
+  const span_bounds_t *limits=ceiling?ceiling_bounds:bounds;
+  uint64_t candidates = ceiling?ceiling_rows[y]:stain_rows[y];
   while (candidates) {
     int i = __builtin_ctzll(candidates);
     candidates &= candidates - 1;
-    const stain_t *stain = &stains[i];
-    if (stain->sector->floorheight != worldz) continue;
-    int left = bounds[i].left > x1 ? bounds[i].left : x1;
-    int right = bounds[i].right < x2 ? bounds[i].right : x2;
+    const stain_t *stain = &marks[i];
+    if ((ceiling?stain->sector->ceilingheight:stain->sector->floorheight)!=worldz) continue;
+    int left = limits[i].left > x1 ? limits[i].left : x1;
+    int right = limits[i].right < x2 ? limits[i].right : x2;
     if (left > right) continue;
 
     int64_t x = (int64_t)ds_xfrac + (int64_t)ds_xstep * (left - x1) - stain->x;
@@ -497,12 +676,11 @@ void FS32_BloodFloor(fixed_t worldz, int y, int x1, int x2) {
     const int shade = stain->shade + (age >= STAIN_LIFE/2);
     for (int column = left; column <= right; ++column, x += ds_xstep, y -= ds_ystep) {
       if (x < -rx || x > rx || y < -ry || y > ry) continue;
-      const int u = x * 16 / rx, v = y * 16 / ry;
+      const int u = x * SPLASH_RADIUS / rx, v = y * SPLASH_RADIUS / ry;
       const int shape=splash(u,v,stain->pattern);
       if (shape && R_PointInSubsector(stain->x + x, stain->y + y)->sector == stain->sector) {
-        const int glint=age<100 && u>-6 && u<0 && v==-4 && shade>0;
-        ink(column, ds_y, ds_colormap[colors[shade + (shape==1) - glint]]);
-        ++floor_pixels;
+        ink(column, ds_y, ds_colormap[colors[shade + (shape==1)]]);
+        if (ceiling) ++ceiling_pixels; else ++floor_pixels;
       }
     }
   }
@@ -526,6 +704,7 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     const int64_t dx = (int64_t)along - mark->along;
     if (dx < -mark->rx || dx > mark->rx) continue;
     const int u = (int)dx * 16 / mark->rx;
+    const int mask_u = dx * SPLASH_RADIUS / mark->rx;
     const int64_t center = centeryfrac - (((int64_t)mark->z - viewz) * scale >> FRACBITS);
     const fixed_t height = FixedMul(mark->ry, scale);
     if (!height) continue;
@@ -549,12 +728,13 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     const unsigned dry = clock - mark->born >= STAIN_LIFE / 2;
     for (int y = first; y <= last; ++y) {
       const int v = (((int64_t)y * FRACUNIT - center) * 16) / height;
-      const int shape = v >= -16 && v <= 16 ? splash(u,v,mark->pattern) : 0;
+      const int mask_v = (((int64_t)y * FRACUNIT - center) * SPLASH_RADIUS) / height;
+      const int shape = mask_v >= -SPLASH_RADIUS && mask_v <= SPLASH_RADIUS
+        ? splash(mask_u,mask_v,mark->pattern) : 0;
       const int trail = v>3 && ((long_trail && (int64_t)y*FRACUNIT<=tip) || (v<15+drip/2 && offset*offset<(v<15?6:3)) ||
                                (v<10+drip/3 && u==-runner-3));
       if (shape || trail) {
-        const unsigned mottling=((unsigned)(u+24)*137u ^ (unsigned)(v+24)*269u ^ mark->pattern);
-        const int shade=1+dry+(shape==1 || trail)+(shape==2 && (mottling&7)<2);
+        const int shade=1+dry+(shape==1 || trail);
         ink(dc_x, y, dc_colormap[colors[shade]]);
         ++wall_pixels;
       }
@@ -580,8 +760,8 @@ int FS32_BloodSprites(vissprite_t *sprites) {
     if (!project(x, y, &side, &depth)) continue;
     const int cx = project_x(side, depth), cy = project_y(z, depth);
     fixed_t scale = ((int64_t)projection << FRACBITS) / depth;
-    const unsigned world_radius = drop->radius + (mist ? MIST_LIFE-drop->life : 0);
-    int radius = (int)((int64_t)scale * world_radius >> FRACBITS);
+    const fixed_t world_radius = (drop->radius + (mist ? MIST_LIFE-drop->life : 0))*FRACUNIT;
+    int radius = FixedMul(scale,world_radius) >> FRACBITS;
     const int limit = mist ? 20 : 8;
     if (radius < 1) radius = 1;
     if (radius > limit) radius = limit;
@@ -607,8 +787,8 @@ int FS32_BloodSprites(vissprite_t *sprites) {
     sprite->scale = scale << detailshift;
     sprite->gx = x;
     sprite->gy = y;
-    sprite->gz = z - (fixed_t)world_radius*FRACUNIT;
-    sprite->gzt = z + (fixed_t)world_radius*FRACUNIT;
+    sprite->gz = z - world_radius;
+    sprite->gzt = z + world_radius;
     sprite->startfrac = cx;
     sprite->texturemid = cy;
     sprite->xiscale = radius;

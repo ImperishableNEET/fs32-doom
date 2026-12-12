@@ -12,14 +12,17 @@ The default Doom view fills the 4:3 picture above the original status bar.
 Impact effects start enabled. Toggle **Impact effects** in the disc menu or
 press **Shift+B** in game. Hits throw directional, palette-lit droplets,
 streaks and clots, with a short red mist at the impact. Melee, shotgun pellets, explosions and overkill deaths
-produce distinct deposits. Wet wall marks shed droplets that reach the floor
-and enlarge small pools. The effects have their own 35 Hz updates, bounded
+produce distinct deposits. Droplets vary in size and spray from a slightly
+different wound position on each hit. Larger airborne droplets leave larger
+marks. Wet walls and low ceilings shed droplets that can reach the floor and
+enlarge small pools. The effects have their own 35 Hz updates, bounded
 lifetime and random stream. They do not enter saved games or change damage.
 
 Press **Shift+I** to show the input trace in a recording. It shows the
 pointer lock and focus state, time since the last lock change, mouse deltas
 and report count on the last input tic, and the yaw of the player and the
 rendered view in degrees. **Sent X** and **Queue** are signed Doom input units.
+**Filtered** counts anomalously large captured mouse reports that were damped.
 **CLIPPED** means the pending queue reached its limit. **Sens** is the Doom
 setting. The browser reports relative motion, not the device's hardware DPI.
 

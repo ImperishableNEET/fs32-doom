@@ -13,7 +13,7 @@ from build_portable import build
 SOURCE = 'https://github.com/theMagicalKarp/wasmdoom'
 TAG = 'v0.0.2'
 RAW = 'https://raw.githubusercontent.com/theMagicalKarp/wasmdoom/' + TAG + '/'
-PLAYER_SOURCE = 'https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.2.3/FS32-Doom-source.zip'
+PLAYER_SOURCE = 'https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.2.4/FS32-Doom-source.zip'
 
 def dependency(name, url, digest):
     cache = Path(tempfile.gettempdir()) / ('fieldstation-' + digest)
