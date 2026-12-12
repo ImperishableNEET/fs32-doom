@@ -8,6 +8,7 @@
   Shift:182,Control:157,'mouse-fire':157,f:157,'map-follow':102,' ':32,e:32,Enter:13,Escape:27,Backspace:127,Tab:9,F2:188,F3:189};
  let bank='iwad';
  let doubleImpact=false;
+ let bloodEffects=true;
  const banks=['iwad','samples','thrash'];
  const bankNames=['Original IWAD','FS32 sampled guitar and bass','FS32 Thrash'];
  let engine,audio,busy=false,live=false,index=0,namespace,stamp,accum=0;
@@ -48,6 +49,8 @@
  const teleportRows=new Int16Array(240),teleportTicks=10;
  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
  let teleportLeft=0,teleportScrollActive=false;
+ // A signed 16-bit Doom turn command cannot encode the fastest mouse flicks in one tic.
+ const maxMouseUnitsPerTic=1024;
  let mouseTurn=0,mouseButtons=0,mouseSent=0,mouseTap=0,mouseCaptureFailed=false;
  const held=new Map(),decoder=new TextDecoder();
  const padKeys=new Map();
@@ -239,8 +242,9 @@
     pollPad();
     const buttons=mouseButtons||mouseTap;
     if(mouseTurn||buttons!==mouseSent){
-     engine.wasmdoom_send_mouse(buttons,Math.trunc(mouseTurn),0);
-     mouseTurn=0;mouseSent=buttons;
+     const dx=Math.trunc(Math.max(-maxMouseUnitsPerTic,Math.min(maxMouseUnitsPerTic,mouseTurn)));
+     engine.wasmdoom_send_mouse(buttons,dx,0);
+     mouseTurn-=dx;mouseSent=buttons;
     }
     mouseTap=0;
     if(teleportLeft>0)teleportLeft--;
@@ -288,6 +292,7 @@
    wad=fieldPrepareScores(wad);
    const {instance}=await WebAssembly.instantiate(fieldResource('engine'));
    engine=instance.exports;
+   engine.fs32_blood?.(Number(bloodEffects));
    const ptr=engine.wasmdoom_wad_alloc(wad.length);
    if(!ptr)throw Error('Insufficient SDK memory.');
    new Uint8Array(engine.memory.buffer,ptr,wad.length).set(wad);
@@ -310,11 +315,20 @@
    audio.unlock();window.focus();requestAnimationFrame(frame);
   }catch(err){fail(err)}
  }
+ function toggleBloodEffects(){
+  bloodEffects=!bloodEffects;
+  engine?.fs32_blood?.(Number(bloodEffects));
+  const button=document.getElementById('blood-effects');
+  button.textContent='Impact effects: '+(bloodEffects?'On':'Off');
+  button.setAttribute('aria-pressed',String(bloodEffects));
+  if(live)showNotice(button.textContent);
+ }
  buttons.forEach((b,i)=>{
   b.onfocus=()=>index=i;
   b.onclick=()=>{
    if(i<2)return launch(i+1);
    if(b.id==='fullscreen')return toggleFullscreen();
+   if(b.id==='blood-effects')return toggleBloodEffects();
    if(b.id==='browse')return file.click();
    if(b.id==='phase-one-score'){
     doubleImpact=!doubleImpact;
@@ -366,6 +380,11 @@
   }else if(held.delete(source)&&![...held.values()].includes(key))engine.wasmdoom_keyup(key);
  }
  addEventListener('keydown',e=>{
+  if(live&&e.code==='KeyB'&&e.shiftKey&&!audio.panelOpen()){
+   e.preventDefault();
+   if(!e.repeat)toggleBloodEffects();
+   return;
+  }
   if(live&&e.key==='Tab'&&!audio.panelOpen())e.preventDefault();
   input(e.key,true);
  });
@@ -395,7 +414,7 @@
  document.addEventListener('pointerlockchange',clearMouse);
  document.addEventListener('pointerlockerror',()=>{mouseCaptureFailed=true});
  document.addEventListener('mousemove',e=>{
-  if(live&&document.pointerLockElement===canvas)mouseTurn+=e.movementX*2;
+  if(live&&document.pointerLockElement===canvas&&Number.isFinite(e.movementX))mouseTurn+=e.movementX*2;
  });
  document.addEventListener('mouseup',e=>{if(e.button===0){mouseButtons=0;input('mouse-fire',false)}});
  canvas.onpointerdown=e=>{

@@ -24,6 +24,12 @@ shift where a sound seems to come from, and a nearby wall can supply a short
 reflection with its own stereo position. Music and effects have independent
 trims. Confirming Quit returns to the disc menu.
 
+Doom keeps its original 35 Hz gameplay ticks and smooths the camera between
+them. Exceptionally fast mouse flicks are metered across consecutive ticks so
+their direction survives the native turn command's limit. Impact effects are
+on by default. Use **Impact effects** in the disc menu or **Shift+B** in game
+to switch back to stock rendering.
+
 The launcher opens with **Instrument bank: Original IWAD**. Its OPL voices use
 the original Doom octave convention. **FS32 sampled guitar and bass** replaces
 three patches. **FS32 Thrash** adds sharper guitar attacks, acoustic drums, and

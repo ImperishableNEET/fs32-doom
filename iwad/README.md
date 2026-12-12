@@ -9,6 +9,13 @@ offers its built-in IWAD there so it can boot again. Audio may require a click
 or keypress. Use the fullscreen button in the disc menu or F10 during play.
 The default Doom view fills the 4:3 picture above the original status bar.
 
+Impact effects start enabled. Switch **Impact effects** off in the disc menu
+or press **Shift+B** in game. Damage produces palette-lit droplets, floor
+stains and opaque-wall splatters. The effects move at 35 Hz and the renderer
+interpolates droplets between tics. Stains darken, last up to 28 seconds and
+clear on level setup, including loads. They do not enter saved games or change
+Doom's damage, actors or random stream.
+
 To make a private offline copy, open **patch.pyw** with Python 3 and Tk.
 Choose the base IWAD and a destination. Alternatively run from the repository root
 

@@ -56,6 +56,8 @@ def build(source, zig, output):
         shutil.copytree(source, root, ignore=shutil.ignore_patterns('.git', '.zig-cache', 'zig-out'))
         from presentation60 import patch_presentation
         patch_presentation(root, change)
+        from blood_effects import patch_blood
+        patch_blood(root, change)
         patch_music(root)
         change(root / 'src/m_misc.c', '{"screenblocks", &screenblocks, 9}',
                '{"screenblocks", &screenblocks, 10}')
