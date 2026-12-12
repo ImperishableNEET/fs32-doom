@@ -7,6 +7,9 @@
 #define FS32_BLOOD_VISIBLE 96
 
 void FS32_BloodDamage(const mobj_t *target, const mobj_t *inflictor, const mobj_t *source, int damage);
+void FS32_TraceDamage(mobj_t *target, mobj_t *source, int damage, fixed_t x, fixed_t y, fixed_t z);
+void FS32_SpecialDamage(mobj_t *target, mobj_t *source, int damage, int telefrag);
+void FS32_BloodForgetCorpse(const mobj_t *corpse);
 void FS32_BloodReset(void);
 void FS32_BloodTick(void);
 void FS32_BloodPrepare(void);

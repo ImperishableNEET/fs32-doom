@@ -12,8 +12,14 @@ def patch_blood(root, change):
     change(root / 'build.zig', '    "src/p_inter.c",',
            '    "src/p_inter.c",\n    "src/fs32_blood.c",')
     for filename, hook, patched in (
+        ('p_pspr.c', '    P_DamageMobj(linetarget, mo->target, mo->target, damage);',
+         '    FS32_SpecialDamage(linetarget, mo->target, damage, 0);'),
+        ('p_map.c', '  P_DamageMobj(thing, tmthing, tmthing, 10000);',
+         '  FS32_SpecialDamage(thing, tmthing, 10000, 1);'),
         ('p_inter.c', '  // do the damage\n  target->health -= damage;',
          '  // do the damage\n  FS32_BloodDamage(target, inflictor, source, damage);\n  target->health -= damage;'),
+        ('p_mobj.c', 'void P_RemoveMobj(mobj_t *mobj) {',
+         'void P_RemoveMobj(mobj_t *mobj) {\n  FS32_BloodForgetCorpse(mobj);'),
         ('p_setup.c', '  totalkills = totalitems = totalsecret = wminfo.maxfrags = 0;',
          '  FS32_BloodReset();\n  totalkills = totalitems = totalsecret = wminfo.maxfrags = 0;'),
         ('p_tick.c', '  P_RespawnSpecials();',
@@ -26,6 +32,8 @@ def patch_blood(root, change):
         path.write_text('#include "fs32_blood.h"\n' + path.read_text(encoding='utf-8'),
                         encoding='utf-8', newline='\n')
         change(path, hook, patched)
+    change(src / 'p_map.c', '    P_DamageMobj(th, shootthing, shootthing, la_damage);',
+           '    FS32_TraceDamage(th, shootthing, la_damage, x, y, z);')
     change(src / 'r_plane.c', '  spanfunc();', '  spanfunc();\n  FS32_BloodFloor(fs32_plane_z, y, x1, x2);')
     change(src / 'r_plane.c', '    planeheight = abs(pl->height - viewz);',
            '    fs32_plane_z = pl->height;\n    planeheight = abs(pl->height - viewz);')
