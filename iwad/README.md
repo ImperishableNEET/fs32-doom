@@ -15,7 +15,8 @@ streaks and clots, with a short red mist at the impact. Melee, shotgun pellets, 
 produce distinct deposits. Droplets vary in size and spray from a slightly
 different wound position on each hit. Larger airborne droplets leave larger
 marks. Wet walls and low ceilings shed droplets that can reach the floor and
-enlarge small pools. The effects have their own 35 Hz updates, bounded
+enlarge small pools. Surface deposits blend with the Doom palette so walls
+and floors retain texture. The effects have their own 35 Hz updates, bounded
 lifetime and random stream. They do not enter saved games or change damage.
 
 Press **Shift+I** to show the input trace in a recording. It shows the

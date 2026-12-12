@@ -17,6 +17,7 @@
 #define SPLASH_VARIANTS 32
 #define SPLASH_RADIUS 32
 #define SPLASH_SIZE (2 * SPLASH_RADIUS + 1)
+#define BLEND_CACHE_BITS 12
 
 typedef struct {
   fixed_t x, y, z;
@@ -65,6 +66,8 @@ static unsigned next_drop, next_stain, clock;
 static uint32_t random_state;
 static unsigned spawned, landed, rendered;
 static byte colors[6];
+static byte blood_palette[256 * 3];
+static uint32_t blend_cache[1 << BLEND_CACHE_BITS];
 static int enabled = 1, palette_ready;
 static byte splash_masks[SPLASH_VARIANTS][SPLASH_SIZE][SPLASH_SIZE];
 static int splash_masks_ready;
@@ -119,10 +122,11 @@ __attribute__((export_name("fs32_blood_stats"))) unsigned FS32_BloodStats(int ki
 
 static void choose_colors(void) {
   static const byte rgb[][3] = {
-    {245, 50, 30}, {201, 18, 13}, {156, 9, 7},
-    {116, 6, 3}, {76, 4, 3}, {42, 4, 3},
+    {224, 41, 26}, {174, 24, 15}, {127, 16, 11},
+    {91, 12, 9}, {61, 9, 7}, {37, 7, 6},
   };
   const byte *palette = W_CacheLumpName("PLAYPAL", PU_CACHE);
+  memcpy(blood_palette,palette,sizeof(blood_palette));
   for (int shade = 0; shade < 6; ++shade) {
     int best = 3 * 256 * 256;
     for (int index = 0; index < 256; ++index) {
@@ -346,8 +350,8 @@ static void leave_wall_mark(const seg_t *seg, const drop_t *drop, double fractio
   mark->along = seg->offset + FixedMul(x - seg->v1->x, finecosine[angle])
                             + FixedMul(y - seg->v1->y, finesine[angle]);
   mark->z = drop->z + drop->vz * fraction;
-  mark->rx = (4 + 2*drop->radius + fx_random() % 7) * FRACUNIT;
-  mark->ry = (5 + 2*drop->radius + fx_random() % 8) * FRACUNIT;
+  mark->rx = (3 + 2*drop->radius + fx_random() % 5) * FRACUNIT;
+  mark->ry = (4 + 2*drop->radius + fx_random() % 6) * FRACUNIT;
   mark->born = clock;
   mark->pattern = fx_random();
   mark->front=seg->frontsector;
@@ -609,6 +613,34 @@ static void ink(int x, int y, byte color) {
   ++rendered;
 }
 
+// Both colors are already lit. Blend in the mounted IWAD's palette and memoize
+// the resulting index, preserving surface detail with no true-color scanout.
+static void stain_ink(int x, int y, byte pigment, unsigned coverage) {
+  const byte base = ylookup[y][columnofs[x << detailshift]];
+  const unsigned key = (coverage << 16) | (pigment << 8) | base;
+  const unsigned slot = (key * 0x9e3779b9u) >> (32 - BLEND_CACHE_BITS);
+  uint32_t cached = blend_cache[slot];
+  if ((cached >> 8) != key) {
+    const byte *a = blood_palette + pigment*3, *b = blood_palette + base*3;
+    int r = (a[0]*coverage + b[0]*(16-coverage) + 8) / 16;
+    int g = (a[1]*coverage + b[1]*(16-coverage) + 8) / 16;
+    int blue = (a[2]*coverage + b[2]*(16-coverage) + 8) / 16;
+    int closest = 3*256*256;
+    unsigned result = pigment;
+    for (unsigned i=0;i<256;++i) {
+      int dr = r-blood_palette[3*i], dg = g-blood_palette[3*i+1], db = blue-blood_palette[3*i+2];
+      int distance = dr*dr+dg*dg+db*db;
+      if (distance < closest) {
+        result=i;
+        closest=distance;
+        if (!distance) break;
+      }
+    }
+    blend_cache[slot]=cached=(key<<8)|result;
+  }
+  ink(x,y,(byte)cached);
+}
+
 // Generate connected irregular blotches and a few separate droplets once.
 // Each decal samples a stable mask in surface space.
 static void prepare_splash_masks(void) {
@@ -673,13 +705,13 @@ void FS32_BloodFloor(fixed_t worldz, int y, int x1, int x2) {
     const unsigned age=clock-stain->born;
     const int growth=stain->pool && age<42 ? 22+age/2 : 43;
     const fixed_t rx=(int64_t)stain->rx*growth/43, ry=(int64_t)stain->ry*growth/43;
-    const int shade = stain->shade + (age >= STAIN_LIFE/2);
+    const int shade = stain->shade + (age >= 90);
     for (int column = left; column <= right; ++column, x += ds_xstep, y -= ds_ystep) {
       if (x < -rx || x > rx || y < -ry || y > ry) continue;
       const int u = x * SPLASH_RADIUS / rx, v = y * SPLASH_RADIUS / ry;
       const int shape=splash(u,v,stain->pattern);
       if (shape && R_PointInSubsector(stain->x + x, stain->y + y)->sector == stain->sector) {
-        ink(column, ds_y, ds_colormap[colors[shade + (shape==1)]]);
+        stain_ink(column, ds_y, ds_colormap[colors[shade + (shape==2)]],shape==2?13:9);
         if (ceiling) ++ceiling_pixels; else ++floor_pixels;
       }
     }
@@ -703,7 +735,6 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     const wall_mark_t *mark = wall_visible[i];
     const int64_t dx = (int64_t)along - mark->along;
     if (dx < -mark->rx || dx > mark->rx) continue;
-    const int u = (int)dx * 16 / mark->rx;
     const int mask_u = dx * SPLASH_RADIUS / mark->rx;
     const int64_t center = centeryfrac - (((int64_t)mark->z - viewz) * scale >> FRACBITS);
     const fixed_t height = FixedMul(mark->ry, scale);
@@ -712,11 +743,10 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     const int age = clock - mark->born;
     const int drip = age < 45 ? age : 45;
     const int runner = (int)(mark->pattern%11)-5;
-    const int offset = u-runner;
+    const int offset = mask_u-2*runner;
     const int side_runner = runner<0 ? runner+7 : runner-7;
-    const int main_run = offset*offset<3;
-    const int side_run = u==side_runner;
-    const int long_trail = mark->rx>=10*FRACUNIT && (main_run || side_run);
+    const int side_run = (mark->pattern&8) && mask_u==2*side_runner;
+    const int long_trail = mark->rx>=9*FRACUNIT && (offset*offset<=1 || side_run);
     fixed_t length = long_trail ? runoff_length(mark) : 0;
     if (side_run) length=(int64_t)length*(9+(mark->pattern&7))/24;
     int64_t end = center+height+(int64_t)height*drip/32;
@@ -725,17 +755,17 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     int last=end>>FRACBITS;
     if (first < dc_yl) first = dc_yl;
     if (last > dc_yh) last = dc_yh;
-    const unsigned dry = clock - mark->born >= STAIN_LIFE / 2;
+    const unsigned dry = clock - mark->born >= 90;
     for (int y = first; y <= last; ++y) {
       const int v = (((int64_t)y * FRACUNIT - center) * 16) / height;
       const int mask_v = (((int64_t)y * FRACUNIT - center) * SPLASH_RADIUS) / height;
       const int shape = mask_v >= -SPLASH_RADIUS && mask_v <= SPLASH_RADIUS
         ? splash(mask_u,mask_v,mark->pattern) : 0;
-      const int trail = v>3 && ((long_trail && (int64_t)y*FRACUNIT<=tip) || (v<15+drip/2 && offset*offset<(v<15?6:3)) ||
-                               (v<10+drip/3 && u==-runner-3));
+      const int trail = v>3 && (long_trail && (int64_t)y*FRACUNIT<=tip ||
+                               v<12+drip/2 && offset*offset<(v<12?5:2));
       if (shape || trail) {
-        const int shade=1+dry+(shape==1 || trail);
-        ink(dc_x, y, dc_colormap[colors[shade]]);
+        const int shade=2+dry+(shape==2 || !shape);
+        stain_ink(dc_x,y,dc_colormap[colors[shade]],shape==2?13:shape?8:10);
         ++wall_pixels;
       }
     }
