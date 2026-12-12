@@ -22,6 +22,11 @@ void D_DoomLoopTick(void) {
     change(renderer, 'void R_SetupFrame(player_t *player) {', '''#include "doomstat.h"
 #include "p_local.h"
 extern int fs32_fraction;
+
+__attribute__((export_name("fs32_view_angle"))) angle_t FS32_ViewAngle(void) {
+  return viewangle;
+}
+
 static fixed_t old_x, old_y, old_z;
 static angle_t old_angle;
 static int old_leveltime;

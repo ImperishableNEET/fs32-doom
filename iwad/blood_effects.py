@@ -13,7 +13,7 @@ def patch_blood(root, change):
            '    "src/p_inter.c",\n    "src/fs32_blood.c",')
     for filename, hook, patched in (
         ('p_inter.c', '  // do the damage\n  target->health -= damage;',
-         '  // do the damage\n  FS32_BloodDamage(target, source ? source : inflictor, damage);\n  target->health -= damage;'),
+         '  // do the damage\n  FS32_BloodDamage(target, inflictor, source, damage);\n  target->health -= damage;'),
         ('p_setup.c', '  totalkills = totalitems = totalsecret = wminfo.maxfrags = 0;',
          '  FS32_BloodReset();\n  totalkills = totalitems = totalsecret = wminfo.maxfrags = 0;'),
         ('p_tick.c', '  P_RespawnSpecials();',
@@ -34,7 +34,7 @@ def patch_blood(root, change):
                         encoding='utf-8', newline='\n')
     change(renderer, '  R_SetupFrame(player);', '  R_SetupFrame(player);\n  FS32_BloodPrepare();')
     change(src / 'r_things.c', '  R_DrawVisSprite(spr, spr->x1, spr->x2);',
-           '  if (spr->patch == -1)\n    FS32_BloodDraw(spr);\n  else\n    R_DrawVisSprite(spr, spr->x1, spr->x2);')
+           '  if (spr->patch < 0)\n    FS32_BloodDraw(spr);\n  else\n    R_DrawVisSprite(spr, spr->x1, spr->x2);')
     change(src / 'r_things.c', '  R_SortVisSprites();',
            '  vissprite_p += FS32_BloodSprites(vissprite_p);\n  R_SortVisSprites();')
     change(src / 'r_things.h', 'extern vissprite_t vissprites[MAXVISSPRITES];',

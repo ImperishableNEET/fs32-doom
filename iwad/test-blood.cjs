@@ -84,15 +84,17 @@ async function verify() {
       }
     }
   }
-  const [spawned, landed, pixels, wallLanded, floorPixels, wallPixels] = [0, 1, 2, 3, 4, 5].map(i => on.fs32_blood_stats(i));
-  console.log({spawned, landed, pixels, wallLanded, floorPixels, wallPixels, diffFrames});
+  const [spawned, landed, pixels, wallLanded, floorPixels, wallPixels, drips, dripDeposits, mistPuffs] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => on.fs32_blood_stats(i));
+  console.log({spawned, landed, pixels, wallLanded, floorPixels, wallPixels, drips, dripDeposits, mistPuffs, diffFrames});
   for (const [label, engine] of Object.entries({stock, off, on})) {
     const durations = timing.get(engine).sort((a,b) => a-b);
     console.log(label + ' render p95 ms per tic: ' + durations[Math.floor(durations.length * .95)].toFixed(2));
   }
   assert.ok(spawned > 0 && landed > 0 && floorPixels > 0 && wallLanded > 0 && wallPixels > 0 && diffFrames > 0, 'Expected visible impact effects');
+  assert.ok(mistPuffs > 0, 'Impacts should produce short-lived mist');
+  assert.ok(drips > 0 && dripDeposits > 0 && dripDeposits <= drips, 'Wall runoff should reach the floor');
   on.fs32_blood(0);
-  for (const i of [0, 1, 2, 3, 4, 5]) assert.equal(on.fs32_blood_stats(i), 0);
+  for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8]) assert.equal(on.fs32_blood_stats(i), 0);
   on.fs32_render(54613);
   off.fs32_render(54613);
   assert.deepEqual(bytes(on, on.wasmdoom_get_framebuffer(), 64000), bytes(off, off.wasmdoom_get_framebuffer(), 64000));

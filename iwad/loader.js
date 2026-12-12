@@ -2,6 +2,7 @@
 (()=>{
  const menu=document.querySelector('main'),canvas=document.querySelector('canvas');
  const file=document.querySelector('input'),status=document.getElementById('status'),notice=document.getElementById('notice');
+ const inputDebug=document.getElementById('input-debug');
  const buttons=[...document.querySelectorAll('button')];
  const bound=fieldResource('user.iwad');
  const map={ArrowUp:173,ArrowDown:175,ArrowLeft:172,ArrowRight:174,q:172,r:174,w:173,s:175,a:44,d:46,
@@ -51,7 +52,33 @@
  let teleportLeft=0,teleportScrollActive=false;
  // A signed 16-bit Doom turn command cannot encode the fastest mouse flicks in one tic.
  const maxMouseUnitsPerTic=1024;
+ const maxPendingMouseUnits=5*maxMouseUnitsPerTic;
  let mouseTurn=0,mouseButtons=0,mouseSent=0,mouseTap=0,mouseCaptureFailed=false;
+ let inputTrace=null,lockChangedAt=0;
+ function toggleInputDebug(){
+  inputTrace=inputTrace?null:{rawX:0,rawY:0,reports:0,peak:0,capped:false,packets:'-',consumed:0};
+  inputDebug.hidden=!inputTrace;
+ }
+ function showInputDebug(now,gap,interpolated){
+  if(!inputTrace)return;
+  const snapshot=engine.wasmdoom_snapshot_player();
+  engine.wasmdoom_snapshot_settings();
+  const data=new DataView(engine.memory.buffer);
+  const game=snapshot?data.getUint32(engine.wasmdoom_player_snapshot_ptr()+140,true):null;
+  const render=engine.fs32_view_angle?.();
+  const sensitivity=data.getInt32(engine.wasmdoom_settings_ptr()+24,true);
+  const degrees=angle=>angle==null?'-':((angle>>>0)*360/4294967296).toFixed(1);
+  const keys=[...held.values()];
+  const tank=keys.includes(172)?'left':keys.includes(174)?'right':'-';
+  const lock=document.pointerLockElement===canvas?'locked':'free';
+  inputDebug.textContent=[
+   'MOUSE TRACE   SHIFT+F7',
+   'Pointer '+lock+'  '+Math.max(0,now-lockChangedAt).toFixed(0)+' ms  '+(document.hasFocus()?'focus':'blur'),
+   'Last input tic  '+inputTrace.packets,
+   'Sent X '+inputTrace.consumed+'  Queue '+Math.trunc(mouseTurn)+'  Sens '+sensitivity+'  Tank '+tank,
+   'Yaw '+degrees(game)+' / View '+(snapshot?degrees(render):'-')+'  '+gap.toFixed(1)+' ms'+(interpolated?'  interp':'')
+  ].join('\n');
+ }
  const held=new Map(),decoder=new TextDecoder();
  const padKeys=new Map();
  const padDirections=['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
@@ -60,6 +87,7 @@
   window.fieldLoupe?.(false);
   stopTeleportScroll();
   live=false;busy=false;menu.hidden=false;canvas.hidden=true;
+  if(inputTrace)toggleInputDebug();
   status.textContent=String(err.message||err).slice(0,180);
   for(const b of buttons)b.disabled=false;
  }
@@ -236,15 +264,25 @@
  function frame(now){
   if(!live)return;
   try{
-   accum+=Math.min(100,now-(stamp??now));stamp=now;
+   const gap=now-(stamp??now);
+   accum+=Math.min(100,gap);stamp=now;
    let draw=false;
    while(accum>=1000/35){
     pollPad();
     const buttons=mouseButtons||mouseTap;
-    if(mouseTurn||buttons!==mouseSent){
-     const dx=Math.trunc(Math.max(-maxMouseUnitsPerTic,Math.min(maxMouseUnitsPerTic,mouseTurn)));
+    const dx=Math.trunc(Math.max(-maxMouseUnitsPerTic,Math.min(maxMouseUnitsPerTic,mouseTurn)));
+    if(dx||buttons!==mouseSent){
      engine.wasmdoom_send_mouse(buttons,dx,0);
      mouseTurn-=dx;mouseSent=buttons;
+    }
+    if(inputTrace){
+     inputTrace.consumed=dx;
+     if(inputTrace.reports){
+      const {rawX,rawY,reports,peak,capped}=inputTrace;
+      inputTrace.packets='X '+rawX+' Y '+rawY+'  #'+reports+'  Peak '+peak+(capped?'  CLIPPED':'');
+      inputTrace.rawX=inputTrace.rawY=inputTrace.reports=inputTrace.peak=0;
+      inputTrace.capped=false;
+     }
     }
     mouseTap=0;
     if(teleportLeft>0)teleportLeft--;
@@ -254,7 +292,9 @@
     if(--nextSpatialTick<=0){audio.refreshSpatial();nextSpatialTick=3}
     accum-=1000/35;draw=true;
    }
-   if(engine.fs32_render(Math.floor(accum * 35 * 65536 / 1000)) || draw)presentFrame();
+   const interpolated=engine.fs32_render(Math.floor(accum*35*65536/1000));
+   if(interpolated||draw)presentFrame();
+   showInputDebug(now,gap,interpolated);
    requestAnimationFrame(frame);
   }catch(e){fail(e)}
  }
@@ -262,7 +302,7 @@
   if(busy)return;
   busy=true;buttons.forEach(b=>b.disabled=true);
   try{
-   status.textContent='Reading discÃ¢â‚¬Â¦';
+   status.textContent='Reading disc...';
    let wad;
    if(typeof source==='number'){
     const base=window.fieldDiscBase?new URL(window.fieldDiscBase,parent.location.href):'https://themagicalkarp.github.io/wasmdoom/wads/';
@@ -380,7 +420,12 @@
   }else if(held.delete(source)&&![...held.values()].includes(key))engine.wasmdoom_keyup(key);
  }
  addEventListener('keydown',e=>{
-  if(live&&e.code==='KeyB'&&e.shiftKey&&!audio.panelOpen()){
+  if(live&&e.key==='F7'&&(e.shiftKey||held.has('Shift'))&&!audio.panelOpen()){
+   e.preventDefault();
+   if(!e.repeat)toggleInputDebug();
+   return;
+  }
+  if(live&&e.key.toLowerCase()==='b'&&(e.shiftKey||held.has('Shift'))&&!audio.panelOpen()){
    e.preventDefault();
    if(!e.repeat)toggleBloodEffects();
    return;
@@ -411,10 +456,22 @@
   clearMouse();
  });
  addEventListener('focus',()=>{padBlurred=false});
- document.addEventListener('pointerlockchange',clearMouse);
+ document.addEventListener('pointerlockchange',()=>{
+  lockChangedAt=window.performance?.now()??stamp??0;clearMouse();
+ });
  document.addEventListener('pointerlockerror',()=>{mouseCaptureFailed=true});
  document.addEventListener('mousemove',e=>{
-  if(live&&document.pointerLockElement===canvas&&Number.isFinite(e.movementX))mouseTurn+=e.movementX*2;
+  if(!live||document.pointerLockElement!==canvas||!Number.isFinite(e.movementX))return;
+  // Bound how long one report can keep the camera turning after movement stops.
+  const queued=mouseTurn+e.movementX*2;
+  mouseTurn=Math.max(-maxPendingMouseUnits,Math.min(maxPendingMouseUnits,queued));
+  if(inputTrace){
+   inputTrace.rawX+=e.movementX;
+   inputTrace.rawY+=Number.isFinite(e.movementY)?e.movementY:0;
+   inputTrace.reports++;
+   inputTrace.peak=Math.max(inputTrace.peak,Math.abs(e.movementX));
+   inputTrace.capped||=mouseTurn!==queued;
+  }
  });
  document.addEventListener('mouseup',e=>{if(e.button===0){mouseButtons=0;input('mouse-fire',false)}});
  canvas.onpointerdown=e=>{

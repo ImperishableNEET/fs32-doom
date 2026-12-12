@@ -9,12 +9,19 @@ offers its built-in IWAD there so it can boot again. Audio may require a click
 or keypress. Use the fullscreen button in the disc menu or F10 during play.
 The default Doom view fills the 4:3 picture above the original status bar.
 
-Impact effects start enabled. Switch **Impact effects** off in the disc menu
-or press **Shift+B** in game. Damage produces palette-lit droplets, floor
-stains and opaque-wall splatters. The effects move at 35 Hz and the renderer
-interpolates droplets between tics. Stains darken, last up to 28 seconds and
-clear on level setup, including loads. They do not enter saved games or change
-Doom's damage, actors or random stream.
+Impact effects start enabled. Toggle **Impact effects** in the disc menu or
+press **Shift+B** in game. Hits throw directional, palette-lit droplets,
+streaks and clots, with a short red mist at the impact. Melee, shotgun pellets, explosions and overkill deaths
+produce distinct deposits. Wet wall marks shed droplets that reach the floor
+and enlarge small pools. The effects have their own 35 Hz updates, bounded
+lifetime and random stream. They do not enter saved games or change damage.
+
+Press **Shift+F7** to show the input trace in a recording. It shows the
+pointer lock and focus state, time since the last lock change, mouse deltas
+and report count on the last input tic, and the yaw of the player and the
+rendered view in degrees. **Sent X** and **Queue** are signed Doom input units.
+**CLIPPED** means the pending queue reached its limit. **Sens** is the Doom
+setting. The browser reports relative motion, not the device's hardware DPI.
 
 To make a private offline copy, open **patch.pyw** with Python 3 and Tk.
 Choose the base IWAD and a destination. Alternatively run from the repository root

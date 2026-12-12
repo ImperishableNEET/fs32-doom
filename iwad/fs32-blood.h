@@ -4,9 +4,9 @@
 #include "p_mobj.h"
 #include "r_defs.h"
 
-#define FS32_BLOOD_VISIBLE 64
+#define FS32_BLOOD_VISIBLE 96
 
-void FS32_BloodDamage(const mobj_t *target, const mobj_t *origin, int damage);
+void FS32_BloodDamage(const mobj_t *target, const mobj_t *inflictor, const mobj_t *source, int damage);
 void FS32_BloodReset(void);
 void FS32_BloodTick(void);
 void FS32_BloodPrepare(void);
