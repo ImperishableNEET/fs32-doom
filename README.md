@@ -12,6 +12,12 @@ To build the player, clone [Field Station 32](https://github.com/ImperishableNEE
 
 Uses [wasmdoom v0.0.2](https://github.com/theMagicalKarp/wasmdoom/tree/v0.0.2) and [Freedoom 0.13.0](https://github.com/freedoom/freedoom/releases/tag/v0.13.0). The engine runs on the host through the cartridge SDK and draws through the emulated indexed display. See the [port notes](iwad/README.md) for details.
 
+## Enhanced impact effects
+
+![Freedoom with enhanced FS32 impact effects, showing spatter on the walls and ceiling and blood spreading across the floor](screenshots/freedoom-runoff.png)
+
+*Freedoom with FS32 impact effects enabled.*
+
 ## License and source
 
 The integrated FS32 Doom player and its original integration code are distributed under [GPL-2.0-only](COPYING). The standalone Field Station 32 emulator keeps its MIT license. Freedoom game data, the OPL component, and the bundled interpreter and parser retain their respective upstream licenses.
