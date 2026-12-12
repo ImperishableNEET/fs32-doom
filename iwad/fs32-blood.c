@@ -40,7 +40,7 @@ typedef struct {
   const side_t *side;
   const line_t *line;
   fixed_t along, z, rx, ry;
-  unsigned born, pattern;
+  unsigned born, last_hit, pattern;
   fixed_t drip_x, drip_y;
   const sector_t *front, *back;
   unsigned next_drip, supply;
@@ -275,6 +275,16 @@ void FS32_BloodDamage(const mobj_t *target, const mobj_t *inflictor,
   }
 }
 
+// Compare in surface coordinates. The clipped corners keep diagonal neighbours
+// distinct and the wide differences also work at opposite ends of a map.
+static int same_impact(fixed_t x, fixed_t y, fixed_t cx, fixed_t cy,
+                       fixed_t rx, fixed_t ry) {
+  int64_t dx=(int64_t)x-cx, dy=(int64_t)y-cy;
+  if (dx<0) dx=-dx;
+  if (dy<0) dy=-dy;
+  return dx<rx && dy<ry && dx*ry+dy*rx<(int64_t)rx*ry*3/2;
+}
+
 static void leave_stain(const drop_t *drop, const sector_t *sector) {
   if (drop->runoff) {
     if (drop->runoff==2) ++ceiling_landings;
@@ -287,6 +297,19 @@ static void leave_stain(const drop_t *drop, const sector_t *sector) {
       if (stain->rx < 14*FRACUNIT) stain->rx += FRACUNIT;
       if (stain->ry < 10*FRACUNIT) stain->ry += FRACUNIT;
       stain->born=clock;
+      ++landed;
+      return;
+    }
+  } else if (!drop->pool) {
+    for (unsigned i=0;i<STAINS;++i) {
+      stain_t *mark=&stains[i];
+      if (mark->sector!=sector || mark->runoff || clock-mark->born>=STAIN_LIFE ||
+          !same_impact(drop->x,drop->y,mark->x,mark->y,mark->rx,mark->ry)) continue;
+      if (!mark->pool) {
+        if (mark->rx<16*FRACUNIT) mark->rx+=FRACUNIT/2;
+        if (mark->ry<13*FRACUNIT) mark->ry+=FRACUNIT/2;
+        mark->born=clock;
+      }
       ++landed;
       return;
     }
@@ -341,18 +364,32 @@ static const seg_t *solid_boundary(const subsector_t *sub, fixed_t x, fixed_t y,
 
 static void leave_wall_mark(const seg_t *seg, const drop_t *drop, double fraction) {
   if (drop->radius < 2 && fx_random() % 3 == 0) return;
-  wall_mark_t *mark = &wall_marks[next_wall++ % WALL_MARKS];
   const fixed_t x = drop->x + drop->vx * fraction;
   const fixed_t y = drop->y + drop->vy * fraction;
   const unsigned angle = seg->angle >> ANGLETOFINESHIFT;
+  const fixed_t along = seg->offset + FixedMul(x - seg->v1->x, finecosine[angle])
+                            + FixedMul(y - seg->v1->y, finesine[angle]);
+  const fixed_t z = drop->z + drop->vz * fraction;
+  ++wall_landed;
+  for (unsigned i=0;i<WALL_MARKS;++i) {
+    wall_mark_t *mark=&wall_marks[i];
+    if (mark->line!=seg->linedef || mark->side!=seg->sidedef ||
+        clock-mark->last_hit>=STAIN_LIFE ||
+        !same_impact(along,z,mark->along,mark->z,mark->rx,mark->ry)) continue;
+    if (mark->back && (mark->z>=mark->back->ceilingheight)!=(z>=mark->back->ceilingheight))
+      continue;
+    mark->last_hit=clock;
+    if (mark->supply<8 && drop->radius>=3) ++mark->supply;
+    return;
+  }
+  wall_mark_t *mark = &wall_marks[next_wall++ % WALL_MARKS];
   mark->side = seg->sidedef;
   mark->line = seg->linedef;
-  mark->along = seg->offset + FixedMul(x - seg->v1->x, finecosine[angle])
-                            + FixedMul(y - seg->v1->y, finesine[angle]);
-  mark->z = drop->z + drop->vz * fraction;
+  mark->along = along;
+  mark->z = z;
   mark->rx = (3 + 2*drop->radius + fx_random() % 5) * FRACUNIT;
   mark->ry = (4 + 2*drop->radius + fx_random() % 6) * FRACUNIT;
-  mark->born = clock;
+  mark->born = mark->last_hit = clock;
   mark->pattern = fx_random();
   mark->front=seg->frontsector;
   mark->back=seg->backsector;
@@ -365,7 +402,6 @@ static void leave_wall_mark(const seg_t *seg, const drop_t *drop, double fractio
   if (R_PointInSubsector(mark->drip_x,mark->drip_y)->sector!=mark->front)
     mark->supply=0;
   mark->next_drip=clock+8+(mark->pattern&15);
-  ++wall_landed;
 }
 
 // A run on an upper portal wall ends at its lower lip. A free droplet
@@ -389,7 +425,7 @@ static void tick_wall_drips(void) {
   unsigned released=0;
   for (unsigned i=0;i<WALL_MARKS && released<2;++i) {
     wall_mark_t *mark=&wall_marks[runoff_cursor++%WALL_MARKS];
-    if (!mark->supply || clock-mark->born>210 || (int32_t)(clock-mark->next_drip)<0)
+    if (!mark->supply || clock-mark->last_hit>210 || (int32_t)(clock-mark->next_drip)<0)
       continue;
     const fixed_t length=runoff_length(mark);
     if (!length || R_PointInSubsector(mark->drip_x,mark->drip_y)->sector!=mark->front) {
@@ -402,7 +438,7 @@ static void tick_wall_drips(void) {
                    .oldy=mark->drip_y, .z=z, .oldz=z, .vz=-FRACUNIT/2,
                    .life=240, .radius=2, .color=1, .runoff=1};
     --mark->supply;
-    mark->next_drip=clock+15+(clock-mark->born)/5+(mark->pattern%7);
+    mark->next_drip=clock+15+(clock-mark->last_hit)/5+(mark->pattern%7);
     ++released;
     ++spawned;
     ++runoff_spawned;
@@ -438,9 +474,8 @@ static void strike_ceiling(const drop_t *drop, const sector_t *sector, fixed_t x
   unsigned slot;
   for (slot=0;slot<CEILING_MARKS;++slot) {
     stain_t *mark=&ceiling_marks[slot];
-    if (mark->sector==sector && clock-mark->born<105 &&
-        (int64_t)x-mark->x<8*FRACUNIT && (int64_t)mark->x-x<8*FRACUNIT &&
-        (int64_t)y-mark->y<8*FRACUNIT && (int64_t)mark->y-y<8*FRACUNIT) break;
+    if (mark->sector==sector && clock-mark->born<CEILING_LIFE &&
+        same_impact(x,y,mark->x,mark->y,mark->rx,mark->ry)) break;
   }
   if (slot==CEILING_MARKS) {
     slot=next_ceiling++%CEILING_MARKS;
@@ -601,7 +636,7 @@ static void prepare_splash_masks(void);
 void FS32_BloodPrepare(void) {
   if (!enabled) return;
   if (!palette_ready) choose_colors();
-  if (next_stain || next_wall || next_ceiling) prepare_splash_masks();
+  if (next_stain || next_pool || next_wall || next_ceiling) prepare_splash_masks();
   prepare_marks(stains,STAINS,bounds,stain_rows,0);
   if (next_ceiling) prepare_marks(ceiling_marks,CEILING_MARKS,ceiling_bounds,ceiling_rows,1);
 }
@@ -616,6 +651,10 @@ static void ink(int x, int y, byte color) {
 // Both colors are already lit. Blend in the mounted IWAD's palette and memoize
 // the resulting index, preserving surface detail with no true-color scanout.
 static void stain_ink(int x, int y, byte pigment, unsigned coverage) {
+  if (coverage==16) {
+    ink(x,y,pigment);
+    return;
+  }
   const byte base = ylookup[y][columnofs[x << detailshift]];
   const unsigned key = (coverage << 16) | (pigment << 8) | base;
   const unsigned slot = (key * 0x9e3779b9u) >> (32 - BLEND_CACHE_BITS);
@@ -646,14 +685,19 @@ static void stain_ink(int x, int y, byte pigment, unsigned coverage) {
 static void prepare_splash_masks(void) {
   if (splash_masks_ready) return;
   for (unsigned i=0;i<SPLASH_VARIANTS;++i) {
-    struct { int x, y, radius; } lobe[7]={{0,0,13+(int)(i%6)}};
+    struct { int x, y, radius; } lobe[8]={{0,0,12+(int)(i%4)}};
     unsigned state = 0xa7b6853du ^ (i * 0x9e3779b9u);
-    for (unsigned j=1;j<7;++j) {
+    const unsigned angle=(i*13%SPLASH_VARIANTS)*FINEANGLES/SPLASH_VARIANTS;
+    const int ax=finecosine[angle], ay=finesine[angle];
+    for (unsigned j=1;j<8;++j) {
       state=state*1664525u+1013904223u;
-      const int reach=j<4?10:26;
-      lobe[j].x=(int)((state>>16)%(2*reach+1))-reach;
-      lobe[j].y=(int)((state>>24)%(2*reach+1))-reach;
-      lobe[j].radius=j<4?6+(int)((state>>8)%8):2+(int)((state>>8)%4);
+      // Two shoulders draw pigment out from the core. Ahead of them the
+      // fan breaks into beads, with one smaller kick on the opposite side.
+      const int forward=j<3 ? 4+(int)j*4 : j==7 ? -22 : 19+(int)((state>>12)%10);
+      const int across=j<3 ? (j==1 ? -6 : 3) : (int)((state>>21)%27)-13;
+      lobe[j].x=(forward*ax-across*ay)/FRACUNIT;
+      lobe[j].y=(forward*ay+across*ax)/FRACUNIT;
+      lobe[j].radius=j<3 ? 10-(int)j*2 : 2+(int)((state>>8)%4);
     }
     const int lean=(int)(i%7)-3;
     for (int v=-SPLASH_RADIUS;v<=SPLASH_RADIUS;++v) {
@@ -661,13 +705,13 @@ static void prepare_splash_masks(void) {
         const int x=u+v*lean/8+(v*v-u*u)/170;
         const int y=v+u*(3-(int)(i%5))/9+u*v/150;
         int strength=0;
-        for (unsigned j=0;j<7;++j) {
+        for (unsigned j=0;j<8;++j) {
           const int dx=x-lobe[j].x, dy=y-lobe[j].y;
           const int radius=lobe[j].radius;
           const int distance=dx*dx+dy*dy;
           if (distance>=radius*radius) continue;
           strength=1;
-          if (j<4 && distance*3<radius*radius*2) {
+          if (distance*4<radius*radius*3) {
             strength=2;
             break;
           }
@@ -705,13 +749,14 @@ void FS32_BloodFloor(fixed_t worldz, int y, int x1, int x2) {
     const unsigned age=clock-stain->born;
     const int growth=stain->pool && age<42 ? 22+age/2 : 43;
     const fixed_t rx=(int64_t)stain->rx*growth/43, ry=(int64_t)stain->ry*growth/43;
-    const int shade = stain->shade + (age >= 90);
+    const int shade = 1+(stain->shade==2)+(age>=90);
     for (int column = left; column <= right; ++column, x += ds_xstep, y -= ds_ystep) {
       if (x < -rx || x > rx || y < -ry || y > ry) continue;
       const int u = x * SPLASH_RADIUS / rx, v = y * SPLASH_RADIUS / ry;
       const int shape=splash(u,v,stain->pattern);
       if (shape && R_PointInSubsector(stain->x + x, stain->y + y)->sector == stain->sector) {
-        stain_ink(column, ds_y, ds_colormap[colors[shade + (shape==2)]],shape==2?13:9);
+        stain_ink(column,ds_y,ds_colormap[colors[shape==2 ? 2+(age>=90) : shade]],
+                  shape==2 ? 16 : 10);
         if (ceiling) ++ceiling_pixels; else ++floor_pixels;
       }
     }
@@ -724,7 +769,7 @@ void FS32_BloodWallBegin(const seg_t *seg) {
   for (int i = 0; i < WALL_MARKS; ++i) {
     const wall_mark_t *mark = &wall_marks[i];
     if (mark->line == seg->linedef && mark->side == seg->sidedef &&
-        clock - mark->born < STAIN_LIFE)
+        clock - mark->last_hit < STAIN_LIFE)
       wall_visible[wall_count++] = mark;
   }
 }
@@ -755,7 +800,7 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
     int last=end>>FRACBITS;
     if (first < dc_yl) first = dc_yl;
     if (last > dc_yh) last = dc_yh;
-    const unsigned dry = clock - mark->born >= 90;
+    const unsigned dry = clock - mark->last_hit >= 90;
     for (int y = first; y <= last; ++y) {
       const int v = (((int64_t)y * FRACUNIT - center) * 16) / height;
       const int mask_v = (((int64_t)y * FRACUNIT - center) * SPLASH_RADIUS) / height;
@@ -764,8 +809,9 @@ void FS32_BloodWall(fixed_t along, fixed_t scale) {
       const int trail = v>3 && (long_trail && (int64_t)y*FRACUNIT<=tip ||
                                v<12+drip/2 && offset*offset<(v<12?5:2));
       if (shape || trail) {
-        const int shade=2+dry+(shape==2 || !shape);
-        stain_ink(dc_x,y,dc_colormap[colors[shade]],shape==2?13:shape?8:10);
+        const int thick=shape==2 || (trail && !side_run && offset*offset<=1);
+        const int shade=1+dry+thick;
+        stain_ink(dc_x,y,dc_colormap[colors[shade]],thick ? 16 : 10);
         ++wall_pixels;
       }
     }
@@ -792,7 +838,11 @@ int FS32_BloodSprites(vissprite_t *sprites) {
     fixed_t scale = ((int64_t)projection << FRACBITS) / depth;
     const fixed_t world_radius = (drop->radius + (mist ? MIST_LIFE-drop->life : 0))*FRACUNIT;
     int radius = FixedMul(scale,world_radius) >> FRACBITS;
-    const int limit = mist ? 20 : 8;
+    const unsigned seed=slot*2654435761u;
+    // Collision radius determines the deposited volume. In flight even the
+    // heavier drops read as narrow slivers against a 320-pixel-wide view.
+    if (!mist) radius=(radius+2)/4;
+    const int limit = mist ? 20 : 2;
     if (radius < 1) radius = 1;
     if (radius > limit) radius = limit;
     int tx = 0, ty = 0;
@@ -800,16 +850,23 @@ int FS32_BloodSprites(vissprite_t *sprites) {
     if (!mist && project(x-drop->vx/2,y-drop->vy/2,&os,&od)) {
       tx = project_x(os,od)-cx;
       ty = project_y(z-drop->vz/2,od)-cy;
-      // Limit near-camera trails so close hits do not obscure aim.
-      if (tx < -14) tx=-14;
-      if (tx > 14) tx=14;
-      if (ty < -14) ty=-14;
-      if (ty > 14) ty=14;
+      const int extent=abs(tx)>abs(ty)?abs(tx):abs(ty);
+      const int limit=drop->runoff ? 6 : 5+(int)(seed>>29);
+      if (extent>limit) {
+        tx=tx*limit/extent;
+        ty=ty*limit/extent;
+      }
+    }
+    if (!mist && !tx && !ty && radius==2) {
+      // A close, head-on trajectory has no measurable screen direction.
+      // Use a stable chipped fleck instead of an expanding round billboard.
+      tx=(seed&2)?2:-2;
+      ty=(seed&4)?1:-1;
     }
     const int left = cx-radius+(tx<0?tx:0), right = cx+radius+(tx>0?tx:0);
     if (right < 0 || left >= viewwidth || cy+radius+(ty>0?ty:0)<0 ||
         cy-radius+(ty<0?ty:0)>=viewheight) continue;
-    tails[count] = (tail_t){tx,ty,mist ? drop->life : 0,slot*137u};
+    tails[count] = (tail_t){tx,ty,mist ? drop->life : 0,seed};
     vissprite_t *sprite = &sprites[count];
     sprite->patch = -1-count++;
     sprite->x1 = left < 0 ? 0 : left;
@@ -845,22 +902,25 @@ void FS32_BloodDraw(const vissprite_t *sprite) {
     for (int y = first; y <= last; ++y) {
       const int dx=x-center, dy=y-cy;
       if (tail.mist) {
-        const int squared = dx*dx + dy*dy;
+        const int cross=dy+(tail.seed&1 ? dx/3 : -dx/3);
+        const int squared = dx*dx + 2*cross*cross;
         if (squared >= radius*radius) continue;
         unsigned grain = (unsigned)(dx + 20)*0x045d9f3bu ^ (unsigned)(dy+20)*0x119de1f3u ^ tail.seed;
         grain ^= grain >> 16;
-        const unsigned density = 13 * tail.mist * (radius*radius-squared) / (radius*radius);
+        const unsigned density = 7 * tail.mist * (radius*radius-squared) / (radius*radius);
         if ((grain&255) < density)
-          ink(x, y, sprite->colormap[colors[(grain>>8)&1]]);
+          stain_ink(x,y,sprite->colormap[colors[1+((grain>>8)&1)]],9);
         continue;
       }
-      int t = length ? 16*(dx*tail.dx + dy*tail.dy)/length : 0;
-      if(t<0)t=0;
-      if(t>16)t=16;
-      const int ex=16*dx-t*tail.dx, ey=16*dy-t*tail.dy;
-      const int width=radius*(16-t/2)+4;
-      if(ex*ex+ey*ey>width*width)continue;
-      const int shade = sprite->mobjflags + (ey>2 || t>12);
+      const int along=dx*tail.dx+dy*tail.dy;
+      if (along<0 || along>length) continue;
+      if (!length && (dx || dy)) continue;
+      const int cross=dx*tail.dy-dy*tail.dx;
+      const int width=radius==2 && along*2<length ? 18 : 11;
+      if (cross*cross*256>length*width*width) continue;
+      // A short break near the tail separates a bead from the main filament.
+      if ((tail.seed&1) && length>=36 && along*3>length*2 && along*6<length*5) continue;
+      const int shade=1+(sprite->mobjflags!=0)+(length && along*3>length*2);
       ink(x, y, sprite->colormap[colors[shade]]);
     }
   }
