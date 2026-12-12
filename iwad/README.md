@@ -16,7 +16,7 @@ produce distinct deposits. Wet wall marks shed droplets that reach the floor
 and enlarge small pools. The effects have their own 35 Hz updates, bounded
 lifetime and random stream. They do not enter saved games or change damage.
 
-Press **Shift+F7** to show the input trace in a recording. It shows the
+Press **Shift+I** to show the input trace in a recording. It shows the
 pointer lock and focus state, time since the last lock change, mouse deltas
 and report count on the last input tic, and the yaw of the player and the
 rendered view in degrees. **Sent X** and **Queue** are signed Doom input units.

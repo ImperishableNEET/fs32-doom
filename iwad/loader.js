@@ -72,7 +72,7 @@
   const tank=keys.includes(172)?'left':keys.includes(174)?'right':'-';
   const lock=document.pointerLockElement===canvas?'locked':'free';
   inputDebug.textContent=[
-   'MOUSE TRACE   SHIFT+F7',
+   'MOUSE TRACE   SHIFT+I',
    'Pointer '+lock+'  '+Math.max(0,now-lockChangedAt).toFixed(0)+' ms  '+(document.hasFocus()?'focus':'blur'),
    'Last input tic  '+inputTrace.packets,
    'Sent X '+inputTrace.consumed+'  Queue '+Math.trunc(mouseTurn)+'  Sens '+sensitivity+'  Tank '+tank,
@@ -420,10 +420,14 @@
   }else if(held.delete(source)&&![...held.values()].includes(key))engine.wasmdoom_keyup(key);
  }
  addEventListener('keydown',e=>{
-  if(live&&e.key==='F7'&&(e.shiftKey||held.has('Shift'))&&!audio.panelOpen()){
-   e.preventDefault();
-   if(!e.repeat)toggleInputDebug();
-   return;
+  if(live&&e.key.toLowerCase()==='i'&&(e.shiftKey||held.has('Shift'))&&!audio.panelOpen()){
+   engine.wasmdoom_snapshot_settings();
+   const nativeUI=new DataView(engine.memory.buffer,engine.wasmdoom_settings_ptr()+40,8);
+   if(!nativeUI.getInt32(0,true)&&!nativeUI.getInt32(4,true)){
+    e.preventDefault();
+    if(!e.repeat)toggleInputDebug();
+    return;
+   }
   }
   if(live&&e.key.toLowerCase()==='b'&&(e.shiftKey||held.has('Shift'))&&!audio.panelOpen()){
    e.preventDefault();
