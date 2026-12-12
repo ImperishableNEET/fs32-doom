@@ -12,9 +12,8 @@ from build_cart import HEADER, build_firmware
 from build_portable import build
 SOURCE = 'https://github.com/theMagicalKarp/wasmdoom'
 TAG = 'v0.0.2'
-RELEASE = SOURCE + '/releases/download/' + TAG + '/'
 RAW = 'https://raw.githubusercontent.com/theMagicalKarp/wasmdoom/' + TAG + '/'
-PLAYER_SOURCE = 'https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.1.1/FS32-Doom-source.zip'
+PLAYER_SOURCE = 'https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.2.0/FS32-Doom-source.zip'
 
 def dependency(name, url, digest):
     cache = Path(tempfile.gettempdir()) / ('fieldstation-' + digest)
@@ -28,14 +27,22 @@ def dependency(name, url, digest):
     return data
 
 def make(wad=None):
-    files = {name: (HERE/name).read_bytes().replace(b'\r\n', b'\n') for name in ('index.html','audio.js','loader.js')}
+    sources = ('index.html','acoustics.js','sampled-mus.js','midi.js','recorded-bank-data.js',
+               'recorded-bank.js','thrash-bank-data.js','demon-bank-data.js','double-impact.json','audio.js','loader.js')
+    files = {name: (HERE/name).read_bytes().replace(b'\r\n', b'\n') for name in sources}
     files['indexed.sdk'] = b'1'
-    files['engine'] = dependency('engine', RELEASE+'wasmdoom.wasm','caa3d9152830738325d0b0b2b1448c4cef25edeed1e3a5f979f6c7bbfada1683')
-    files['music'] = dependency('music', RELEASE+'wasmdoom.music.wasm','09f1c044366c65fb3981906854951b5efb076018274d7589fe4edbf6d67de338')
+    files['engine'] = (HERE/'wasmdoom-fs32.wasm').read_bytes()
+    files['music'] = (HERE/'wasmdoom-music-fs32.wasm').read_bytes()
     notices = ('FS32 Doom integration, copyright (c) 2026 ImperishableNEET\n'
                'Integrated player: GPL-2.0-only. Standalone emulator: MIT.\n'
                'Corresponding player, emulator and engine source: '+PLAYER_SOURCE+'\n'
-               'wasmdoom '+TAG+'\nUpstream source: '+SOURCE+'/tree/'+TAG+'\n')
+               'wasmdoom '+TAG+' with FS32 launcher, input, automap, OPL pitch, interpolated presentation, and world audio changes\n'
+               'Upstream source: '+SOURCE+'/tree/'+TAG+'\n'
+               'FS32 engine patch and build recipe: iwad/build-engine.py in the player source tree.\n'
+               'Koto samples adapted from Koto performance.ogg by Torsodog, CC BY 3.0.\n'
+               'Trimmed, pitch-adjusted, filtered, and encoded in mono.\n'
+               'https://commons.wikimedia.org/wiki/File:Koto_performance.ogg\n'
+               'https://creativecommons.org/licenses/by/3.0/\n')
     for path, digest in [('LICENSE','8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643'),
                          ('src/music/opl/LICENSE','e6463343a7f3233d42e58c159eba9f9cd2cccaa517267e1dec59cdb80e6fe784')]:
         notices += path+'\n'+dependency(path, RAW+path,digest).decode()+'\n'

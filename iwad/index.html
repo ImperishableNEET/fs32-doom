@@ -5,14 +5,18 @@ main{width:min(92vw,36em);padding:1.4em;border-block:2px solid #827963;backgroun
 header,footer{color:#b7b69f;font-size:.83em}h1{font:italic bold 2.25em Georgia;margin:.28em 0 .6em}button{display:block;width:100%;text-align:left;font:inherit;background:none;color:#f5d789;border:none;padding:.36em;cursor:pointer}
 button:hover,button:focus{background:#324144;outline:1px solid #9e947b}p{font-size:.88em}#status{color:#bcded4;min-height:1.42em}
 canvas{width:min(100vw,133.333vh);image-rendering:pixelated}#notice{position:fixed;bottom:1em;background:#181810}
+
 </style></head><body><main id="menu">
 <header>FIELD STATION 32 &nbsp; / &nbsp; SDK DISC 02</header>
 <h1>Freedoom &amp; IWAD reader</h1>
 <button data-phase="1">01 &nbsp; Freedoom · Phase 1</button>
 <button data-phase="2">02 &nbsp; Freedoom · Phase 2</button>
 <button id="browse">03 &nbsp; Mount local IWAD…</button>
+<button id="bank">Instrument bank: Original IWAD</button>
+<button id="phase-one-score" aria-pressed="false">Phase 1 episode four: Original score</button>
+<button id="fullscreen">Toggle fullscreen (F10)</button>
 <input id="file" type="file" accept=".wad,.iwad" hidden>
 <p id="status" role="status">Freedoom streams online. Local files stay on this machine.</p>
-<footer>↑ ↓ Select &nbsp; Enter Confirm &nbsp; Esc Menu / release mouse<br>WASD Move &nbsp; Q/R or ←/→ Turn &nbsp; Shift Run &nbsp; E / Space Use<br>Click to capture mouse &nbsp; Left click / Ctrl Fire<br>F2 Save &nbsp; F3 Load &nbsp; F8 Brightness &nbsp; Tab Map &nbsp; Reload to eject<br><a style="color:inherit" target="_blank" rel="noopener" href="https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.1.1/FS32-Doom-source.zip">Source and licenses</a></footer>
+<footer>↑ ↓ Select &nbsp; Enter Confirm &nbsp; Esc Menu / release mouse<br>WASD Move &nbsp; Q/R or ←/→ Turn &nbsp; Shift Run &nbsp; E / Space Use<br>Click to capture mouse &nbsp; Left click / Ctrl Fire<br>F2 Save &nbsp; F3 Load &nbsp; F4 Audio mixer &nbsp; Hold Home for 2&#215; loupe &nbsp; F8 Brightness &nbsp; F9 Screenshot &nbsp; F10 Fullscreen &nbsp; Tab Map<br>Gamepad · D-pad / A Select &nbsp; Sticks Move / Turn &nbsp; LT Run &nbsp; RT Fire &nbsp; A Use &nbsp; LB/RB Weapon &nbsp; View Map &nbsp; Menu Pause<br>Reload to eject<br><a style="color:inherit" target="_blank" rel="noopener" href="https://github.com/ImperishableNEET/fs32-doom/releases/download/fs32-doom-0.1.1/FS32-Doom-source.zip">Source and licenses</a></footer>
 </main><canvas hidden width="320" height="240"></canvas><div id="notice" hidden></div>
-<script src="audio.js"></script><script src="loader.js"></script></body></html>
+<script src="acoustics.js"></script><script src="sampled-mus.js"></script><script src="midi.js"></script><script src="audio.js"></script><script src="loader.js"></script></body></html>

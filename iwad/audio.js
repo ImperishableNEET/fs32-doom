@@ -7,36 +7,69 @@
  };
 
  // Serialized into an AudioWorklet module to keep synthesis off the page thread.
- function installMusicProcessor() {
+ function installMusicProcessor(sampled=false) {
   class CartMusicProcessor extends AudioWorkletProcessor {
    constructor() {
     super();
     this.synth = null;
+    this.notes = sampled ? new FieldSampledMus(sampleRate,globalThis.FieldRecordedBank.select) : null;
+    this.bankPrograms = sampled ? globalThis.FieldRecordedBank.programs : [];
+    this.tracks = new Map();
+    this.playing = null;
     this.port.onmessage = ({data: [tag, value, extra]}) => {
      if (tag === 'init') {
       this.synth = new WebAssembly.Instance(new WebAssembly.Module(value)).exports;
       this.synth.wasmdoom_music_init(sampleRate);
       return;
      }
+    if(tag==='stereoReply'){
+     this.notes?.setStereoReply(Boolean(value));
+     return;
+    }
 
      const synth = this.synth;
      if (tag === 20 || tag === 21) {
-      const bytes = tag === 20 ? value : extra;
+      const bytes = tag === 20
+       ? (sampled ? fieldQuietOplInstruments(value,this.bankPrograms) : value)
+       : extra;
       const address = synth.wasmdoom_music_alloc(bytes.byteLength);
       if (!address) return;
       new Uint8Array(synth.memory.buffer, address, bytes.byteLength).set(bytes);
       if (tag === 20) synth.wasmdoom_music_set_genmidi(address, bytes.byteLength);
-      else synth.wasmdoom_music_register(value, address, bytes.byteLength);
+      else {
+       synth.wasmdoom_music_register(value, address, bytes.byteLength);
+       if(this.notes)this.tracks.set(value,fieldMusEvents(bytes));
+      }
       return;
      }
 
      switch (tag) {
-      case 22: synth.wasmdoom_music_play(value, extra); break;
-      case 23: synth.wasmdoom_music_pause(value); break;
-      case 24: synth.wasmdoom_music_resume(value); break;
-      case 25: synth.wasmdoom_music_stop(value); break;
-      case 26: synth.wasmdoom_music_unregister(value); break;
-      case 27: synth.wasmdoom_music_set_volume(value); break;
+      case 22:
+       synth.wasmdoom_music_play(value, extra);
+       this.playing=value;
+       this.notes?.play(this.tracks.get(value),extra);
+       break;
+      case 23:
+       synth.wasmdoom_music_pause(value);
+       if(this.notes&&this.playing===value)this.notes.paused=true;
+       break;
+      case 24:
+       synth.wasmdoom_music_resume(value);
+       if(this.notes&&this.playing===value)this.notes.paused=false;
+       break;
+      case 25:
+       synth.wasmdoom_music_stop(value);
+       if(this.playing===value)this.notes?.stop();
+       break;
+      case 26:
+       synth.wasmdoom_music_unregister(value);
+       this.tracks.delete(value);
+       if(this.playing===value)this.notes?.stop();
+       break;
+      case 27:
+       synth.wasmdoom_music_set_volume(value);
+       if(this.notes)this.notes.volume=Math.min(15,Math.max(0,value))/16;
+       break;
      }
     };
    }
@@ -50,6 +83,7 @@
      left[sample] = samples[sample * 2];
      right[sample] = samples[sample * 2 + 1];
     }
+    this.notes?.render(left,right);
     return true;
    }
   }
@@ -57,12 +91,57 @@
   registerProcessor('field-cart-music', CartMusicProcessor);
  }
 
- window.makeCartAudio = function makeCartAudio(engine, _wadBytes, musicBytes) {
+ function musicProcessorSource({pcm='',bankData='',bankCode='',extraData=''}={}){
+  const sampled=Boolean(pcm&&bankData&&bankCode);
+  const core=sampled
+   ? [pcm,bankData,extraData,bankCode,fieldMusEvents.toString(),fieldQuietOplInstruments.toString(),FieldSampledMus.toString()]
+   : [];
+  return [...core,'(',installMusicProcessor.toString(),')('+sampled+');'].join('\n');
+ }
+
+ // Sound ids in the pinned wasmdoom 0.0.2 engine's src/sounds.h. Distinct ids
+ // can share PCM (e.g. chaingun and pistol), so routing uses the event id.
+ function roomSendForSound(id){
+  switch(id){
+   case 32: case 33: case 81: case 93: case 108: // pickups, blocked-use, radio
+    return 0;
+   case 3: case 5: case 6: case 7: case 10: case 11: // reloads and saw handling
+    return .25;
+   case 1: case 2: case 4: case 8: case 9: case 12: case 13: case 14: case 83: case 86:
+    return .5; // near weapon attacks (shared by monsters where applicable)
+   default:
+    return 1; // doors, monsters, explosions, and other positional world sounds
+  }
+ }
+
+ function makeEffectsRoutes(context,effects,room){
+  if(!room||room===effects)return ()=>effects;
+  function split(send){
+   const input=context.createGain();
+   const direct=context.createGain(),reflection=context.createGain();
+   // The FS32 room bus includes unity dry. The two paths always add to unity
+   // before the shared effects trim, whether the reflection worklet is ready or not.
+   direct.gain.value=1-send;
+   reflection.gain.value=send;
+   input.connect(direct).connect(effects);
+   input.connect(reflection).connect(room);
+   return input;
+  }
+  const buses=new Map([[0,effects],[.25,split(.25)],[.5,split(.5)],[1,room]]);
+  return id=>buses.get(roomSendForSound(id));
+ }
+
+ if(typeof module!=='undefined')module.exports={musicProcessorSource,makeEffectsRoutes};
+ if(typeof window==='undefined')return;
+
+ window.makeCartAudio = function makeCartAudio(engine, _wadBytes, musicBytes, bank,episodeScore,routeSound) {
   const samples = new Map();
   const voices = new Map();
   const songs = new Map();
-  let context, musicNode, instruments, activeSong, volume;
+  let context, musicBus, effectsBus, effectBusFor, musicNode, instruments, activeSong, volume, panel;
+  let stereoReply=false;
   let musicUnavailable = !musicBytes?.byteLength;
+  let levelScore;
 
   function bytesAt(address, length) {
    const buffer = engine.memory.buffer;
@@ -75,10 +154,18 @@
    if (voice) voice.source.stop();
   }
 
-  function setVoice(voice, volume, pan, pitch) {
+  function setVoice(voice, volume, pan, pitch, immediate=false) {
    voice.gain.gain.value = Math.min(1, Math.max(0, volume / 127));
-   voice.panner.pan.value = Math.min(1, Math.max(-1, (pan - 128) / 127));
+   voice.nativePan=Math.min(1, Math.max(-1, (pan - 128) / 127));
    voice.source.playbackRate.value = Math.max(1, pitch) / 128;
+   if(!voice.spatial){voice.panner.pan.value=voice.nativePan;return;}
+   if(immediate)placeVoice(voice,true);
+  }
+
+  function placeVoice(voice,immediate=false){
+   const {nativePan}=voice;
+   const route=routeSound(voice.handle,nativePan);
+   voice.spatial.set(route?{...route,pan:route.route==='direct'?nativePan:route.pan}:{pan:nativePan},immediate);
   }
 
   function startVoice(handle, id, address, length, volume, pan, pitch) {
@@ -99,17 +186,22 @@
 
    stopVoice(handle);
    const source = context.createBufferSource();
-   const panner = context.createStereoPanner();
    const gain = context.createGain();
-   const voice = { source, panner, gain };
+   const voice = { source, gain, handle };
    source.buffer = sample;
-   source.connect(panner).connect(gain).connect(context.destination);
-   setVoice(voice, volume, pan, pitch);
+   source.connect(gain);
+   if(window.fieldSpatialVoice&&routeSound&&roomSendForSound(id)>0){
+    voice.spatial=window.fieldSpatialVoice(context,gain,effectBusFor(id),effectsBus);
+   }else{
+    voice.panner=context.createStereoPanner();
+    gain.connect(voice.panner).connect(effectBusFor(id));
+   }
+   setVoice(voice, volume, pan, pitch,true);
    source.onended = () => {
     if (voices.get(handle) === voice) voices.delete(handle);
     source.disconnect();
-    panner.disconnect();
-    gain.disconnect();
+    if(voice.spatial)voice.spatial.finish();
+    else{gain.disconnect();voice.panner.disconnect();}
    };
    voices.set(handle, voice);
    source.start();
@@ -121,7 +213,17 @@
     return;
    }
 
-   const worklet = new Blob(['(', installMusicProcessor.toString(), ')();'], {type: 'text/javascript'});
+   const source=bank!=='iwad'&&window.fieldPcmSource&&window.fieldResource
+    ? {
+     pcm:window.fieldPcmSource,
+     bankData:new TextDecoder().decode(window.fieldResource('recorded-bank-data.js')),
+     bankCode:new TextDecoder().decode(window.fieldResource('recorded-bank.js')),
+     extraData:bank==='thrash'
+      ? ['thrash-bank-data.js','demon-bank-data.js'].map(name=>new TextDecoder().decode(window.fieldResource(name))).join('\n')
+      : '',
+    }
+    : undefined;
+   const worklet = new Blob([musicProcessorSource(source)], {type: 'text/javascript'});
    const url = URL.createObjectURL(worklet);
    try {
     await context.audioWorklet.addModule(url);
@@ -133,8 +235,9 @@
      musicNode = null;
      musicUnavailable = true;
     };
-    node.connect(context.destination);
+    node.connect(musicBus);
     node.port.postMessage(['init', musicBytes]);
+    node.port.postMessage(['stereoReply', stereoReply]);
     if (instruments) node.port.postMessage([MUSIC.instruments, instruments]);
     if (volume !== undefined) node.port.postMessage([MUSIC.volume, volume]);
     for (const [handle, bytes] of songs) node.port.postMessage([MUSIC.register, handle, bytes]);
@@ -158,14 +261,16 @@
    switch (tag) {
     case MUSIC.instruments:
      if (length < 8) return;
-     instruments = bytesAt(value >>> 0, read(4))?.slice();
-     if (!instruments) return;
+     const source = bytesAt(value >>> 0, read(4));
+     if (!source) return;
+     instruments = source.slice();
      musicNode?.port.postMessage([tag, instruments]);
      return;
     case MUSIC.register:
      if (length < 12) return;
      extra = bytesAt(read(4) >>> 0, read(8))?.slice();
      if (!extra) return;
+     if(levelScore)extra=levelScore;
      songs.set(value, extra);
      break;
     case MUSIC.play:
@@ -225,11 +330,35 @@
    if (!window.AudioContext) return;
    if (!context) {
     context = new AudioContext();
+    const mixer=window.fieldAudioMixer?.(context,context.destination,'arcade');
+    const legacy=mixer?null:window.fieldMixBus?.(context,context.destination,'arcade')??context.destination;
+    musicBus=mixer?.music??legacy;
+    const legacyRoom=window.fieldRoomProfile?[]:[369,593,46,34];
+    effectsBus=mixer?.effects??legacy;
+    const room=window.fieldRoomBus?.(context,effectsBus,...legacyRoom);
+    effectBusFor=makeEffectsRoutes(context,effectsBus,room);
+    if(mixer&&window.fieldAudioPanel)panel=new window.fieldAudioPanel(document,mixer,{
+     key:'fs32-doom-mixer',profile:'arcade',profileLabel:'Arcade',
+     stereoReply:mixer.setStereoReply?enabled=>{
+      const changed=stereoReply!==enabled;
+      stereoReply=enabled;
+      mixer.setStereoReply(enabled ? (bank==='iwad' ? .15 : .105) : 0, enabled ? .13 : 0);
+      if(changed)musicNode?.port.postMessage(['stereoReply',enabled]);
+     }:undefined
+    });
     if (!musicUnavailable) void startMusic();
    }
    if (context.state !== 'running') void context.resume().catch(() => {});
   }
 
-  return {unlock, tick};
+  return {
+   unlock,tick,
+   refreshSpatial(){
+    if(context?.state!=='running')return;
+    for(const voice of voices.values())if(voice.spatial)placeVoice(voice);
+   },
+   setLevel(episode,map){levelScore=episode===4?episodeScore?.['D_E4M'+map]:null},
+   togglePanel(){panel?.toggle()},panelOpen(){return panel?.open===true}
+  };
  };
 })();
